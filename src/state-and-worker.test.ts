@@ -1,0 +1,316 @@
+import { readFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
+import { assert, describe, mockHost, mountWorker, test } from 'orca/testing'
+import { SessionRegistry, WorkspaceBucket } from './session-registry'
+import { resolveEffectiveDisplayMode, StateMapper } from './types'
+import { WorkspaceRegistry } from './workspace-registry'
+import * as workerModule from './worker'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const PLUGIN_ROOT = resolve(HERE, '..')
+
+describe('displayMode and state mapping', () => {
+  test('forces sidebar on macOS and Linux; allows overlay only on win32 when explicit', () => {
+    assert.equal(resolveEffectiveDisplayMode('auto', 'darwin'), 'sidebar')
+    assert.equal(resolveEffectiveDisplayMode('overlay', 'darwin'), 'sidebar')
+    assert.equal(resolveEffectiveDisplayMode('sidebar', 'darwin'), 'sidebar')
+    assert.equal(resolveEffectiveDisplayMode('auto', 'linux'), 'sidebar')
+    assert.equal(resolveEffectiveDisplayMode('overlay', 'linux'), 'sidebar')
+    assert.equal(resolveEffectiveDisplayMode('auto', 'win32'), 'sidebar')
+    assert.equal(resolveEffectiveDisplayMode('sidebar', 'win32'), 'sidebar')
+    assert.equal(resolveEffectiveDisplayMode('overlay', 'win32'), 'overlay')
+  })
+
+  test('normalizes settings including displayMode, panelBackground, and mirror alias', () => {
+    const s = StateMapper.normalizeSettings({
+      displayMode: 'overlay',
+      modelPreset: 'ds-h-v3',
+      persona: 'tsundere',
+      panelBackground: 'stage',
+      maxFps: 60,
+      singDelaySec: 999,
+      githubMirrorPrefix: 'https://ghfast.top/'
+    })
+    assert.equal(s.displayMode, 'overlay')
+    assert.equal(s.modelPreset, 'ds-h-v3')
+    assert.equal(s.persona, 'tsundere')
+    assert.equal(s.panelBackground, 'stage')
+    assert.equal(s.maxFps, 60)
+    assert.equal(s.singDelaySec, 180)
+    assert.equal(s.downloadMirror, 'https://ghfast.top/')
+  })
+
+  test('aggregates workspace pane priorities and reconciles dual workspace IDs', () => {
+    const wsReg = new WorkspaceRegistry()
+    wsReg.registerListRow({ id: 'identity:wt2:local:1', name: 'Home', path: '/Users/me/Home' })
+    const resolved = wsReg.resolveCanonicalId('repo::/Users/me/Home/', 'Home')
+    assert.equal(resolved, 'identity:wt2:local:1')
+
+    const bucket = new WorkspaceBucket('identity:wt2:local:1')
+    bucket.setPane('p1', 'thinking')
+    assert.equal(bucket.computeAggregateState(), 'thinking')
+    bucket.setPane('p2', 'error')
+    assert.equal(bucket.computeAggregateState(), 'error')
+    bucket.setPane('p3', 'waiting')
+    assert.equal(bucket.computeAggregateState(), 'waiting')
+    bucket.dispose()
+
+    const sesReg = new SessionRegistry()
+    sesReg.upsert({
+      id: 's1',
+      workspaceId: 'ws-a',
+      workspaceName: 'A',
+      agent: 'claude',
+      title: 'Fix bug',
+      state: 'thinking',
+      updatedAt: 10
+    })
+    sesReg.upsert({
+      id: 's2',
+      workspaceId: 'ws-a',
+      workspaceName: 'A',
+      agent: 'codex',
+      title: 'Review',
+      state: 'waiting',
+      updatedAt: 5
+    })
+    const ordered = sesReg.buildOrderedList('ws-a', 'A')
+    assert.equal(ordered[0].id, 's2')
+    assert.equal(ordered[1].id, 's1')
+  })
+
+  test('loads persona tables and parses CCGUI Working singing lyrics cues', () => {
+    const sandbox = { window: {} as Record<string, unknown> }
+    vm.createContext(sandbox)
+    vm.runInContext(readFileSync(join(PLUGIN_ROOT, 'web', 'personas.js'), 'utf8'), sandbox)
+    const ns = sandbox.window.Live2DPet as { PersonaCatalog: new (id: string) => { getStatePool: (s: string, i: number) => string[]; getTapPool: (p: string) => string[]; setPersona: (id: string) => boolean } }
+    const catalog = new ns.PersonaCatalog('healing')
+    assert.ok(catalog.getStatePool('thinking', 0).length > 0)
+    assert.ok(catalog.getStatePool('thinking', 2).length > 0)
+    assert.ok(catalog.getTapPool('head').length > 0)
+    assert.equal(catalog.setPersona('kuudere'), true)
+    assert.equal(catalog.getStatePool('idle', 0)[0], '在。')
+
+    vm.runInContext(readFileSync(join(PLUGIN_ROOT, 'web', 'live2d-stage.js'), 'utf8'), sandbox)
+    const stageNs = sandbox.window.Live2DPet as {
+      MotionDirector: { parseScript: (def: unknown) => { loop: boolean; lyrics?: { duration: number; cues: { Time: number; Text: string }[] } } | null }
+    }
+    const parsed = stageNs.MotionDirector.parseScript({
+      CCGUI: {
+        Loop: true,
+        Lyrics: { Duration: 12, Cues: [{ Time: 0, Text: '♪ 思考中~' }] }
+      }
+    })
+    assert.equal(parsed?.loop, true)
+    assert.equal(parsed?.lyrics?.duration, 12)
+    assert.equal(parsed?.lyrics?.cues[0].Text, '♪ 思考中~')
+  })
+})
+
+describe('web/panel-asset-bridge.js virtual offline proxy', () => {
+  test('parses virtual URLs and reassembles multi-chunk assets via fetch and XHR', async () => {
+    const payload = Buffer.alloc(1024 * 600)
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 17) & 0xff
+
+    const requests: unknown[] = []
+    class FakeXHR extends EventTarget {
+      responseType = ''
+      open() {}
+      send() {}
+      abort() {}
+    }
+
+    const fakeWindow: Record<string, unknown> = {
+      fetch: async () => {
+        throw new Error('real network forbidden')
+      },
+      XMLHttpRequest: FakeXHR,
+      PIXI: { Texture: { fromURL: async () => ({}), from: () => ({}) } },
+      addEventListener: () => {}
+    }
+
+    class FakeProgressEvent extends Event {}
+    const sandbox: Record<string, unknown> = {
+      window: fakeWindow,
+      URL,
+      Blob,
+      Response,
+      Event,
+      EventTarget,
+      ProgressEvent: FakeProgressEvent,
+      TextDecoder,
+      atob: (b64: string) => Buffer.from(b64, 'base64').toString('binary'),
+      btoa: (bin: string) => Buffer.from(bin, 'binary').toString('base64'),
+      Uint8Array,
+      HTMLImageElement: undefined
+    }
+    fakeWindow.window = fakeWindow
+    vm.createContext(sandbox)
+    vm.runInContext(readFileSync(join(PLUGIN_ROOT, 'web', 'panel-asset-bridge.js'), 'utf8'), sandbox)
+
+    const PanelAssetBridge = (fakeWindow.Live2DPet as {
+      PanelAssetBridge: {
+        parseVirtualModelUrl: (u: string) => { slot: string; path: string } | null
+        new (fn: (name: string, input: { slot: string; path: string; offset: number; length: number }) => Promise<unknown>): {
+          install: () => void
+        }
+      }
+    }).PanelAssetBridge
+
+    const p1 = PanelAssetBridge.parseVirtualModelUrl(
+      'https://pet-model.orca.local/hiyori/Hiyori.2048/texture_00.png'
+    )
+    assert.deepEqual(
+      p1 && { ...p1 },
+      {
+        slot: 'hiyori',
+        path: 'Hiyori.2048/texture_00.png',
+        key: 'https://pet-model.orca.local/hiyori/Hiyori.2048/texture_00.png'
+      }
+    )
+    const p2 = PanelAssetBridge.parseVirtualModelUrl('pet-model://ds-h-v3/ds-h-v3.model3.json')
+    assert.deepEqual(
+      p2 && { ...p2 },
+      {
+        slot: 'ds-h-v3',
+        path: 'ds-h-v3.model3.json',
+        key: 'https://pet-model.orca.local/ds-h-v3/ds-h-v3.model3.json'
+      }
+    )
+    assert.equal(PanelAssetBridge.parseVirtualModelUrl('https://example.com/a.png'), null)
+
+    const bridge = new PanelAssetBridge(async (name, input) => {
+      requests.push({ name, offset: input.offset, length: input.length })
+      assert.equal(name, 'model.readAsset')
+      const chunkLen = Math.min(input.length, payload.length - input.offset)
+      const slice = payload.subarray(input.offset, input.offset + chunkLen)
+      return {
+        mimeType: 'application/octet-stream',
+        totalSize: payload.length,
+        offset: input.offset,
+        bytesRead: chunkLen,
+        nextOffset: input.offset + chunkLen,
+        done: input.offset + chunkLen >= payload.length,
+        dataBase64: slice.toString('base64')
+      }
+    })
+    bridge.install()
+
+    const fetchFn = fakeWindow.fetch as (u: string) => Promise<Response>
+    const resp = await fetchFn('https://pet-model.orca.local/ds-h-v3/ds-h-v3.moc3')
+    assert.equal(resp.status, 200)
+    const got = Buffer.from(await resp.arrayBuffer())
+    assert.deepEqual(got, payload)
+    assert.equal(requests.length, 2)
+
+    const xhrData = await new Promise<Buffer>((resolvePromise, reject) => {
+      const xhr = new FakeXHR() as FakeXHR & {
+        open: (m: string, u: string) => void
+        send: () => void
+        status: number
+        response: ArrayBuffer
+      }
+      xhr.responseType = 'arraybuffer'
+      xhr.addEventListener('load', () => resolvePromise(Buffer.from(xhr.response)))
+      xhr.addEventListener('error', () => reject(new Error('xhr error')))
+      xhr.open('GET', 'https://pet-model.orca.local/ds-h-v3/ds-h-v3.moc3')
+      xhr.send()
+    })
+    assert.deepEqual(xhrData, payload)
+    // Served from cache on XHR call; no extra RPCs!
+    assert.equal(requests.length, 2)
+  })
+})
+
+describe('trusted-worker lifecycle and RPC contract', () => {
+  test('activates cleanly with zero capability refusals and broadcasts state updates', async () => {
+    const host = mockHost({
+      results: {
+        'workspace.readContext': {
+          workspaceId: 'ws-1',
+          branch: 'main',
+          displayName: 'Home',
+          terminals: [{ id: 't1', title: 'Claude' }]
+        },
+        'workspace.list': {
+          workspaces: [
+            {
+              id: 'ws-1',
+              kind: 'folder',
+              name: 'Home',
+              path: '/Users/jingyu/orca/projects/Home',
+              branch: 'main',
+              hostId: 'local',
+              status: {
+                state: 'inactive',
+                unread: false,
+                terminalCount: 1,
+                lastActivityAt: 100
+              }
+            }
+          ],
+          truncated: false
+        },
+        'agents.list': {
+          agents: [
+            {
+              terminalId: 't1',
+              title: 'Claude',
+              agent: 'claude',
+              state: 'working',
+              stateStartedAt: 100
+            }
+          ]
+        }
+      }
+    })
+
+    const worker = await mountWorker(workerModule, { host })
+    try {
+      const initial = await worker.request('pet.getState', {})
+      assert.equal(initial.state, 'thinking')
+      assert.equal(initial.effective_display_mode, process.platform === 'win32' ? 'sidebar' : 'sidebar')
+      assert.ok(initial.catalog.length >= 10)
+      assert.ok(initial.catalog.some((c) => c.id === 'ds-h-v3' && c.supportsSinging))
+
+      const updatedPrefs = await worker.request('pet.updatePanelPrefs', { zoomPct: 180, toolbarCollapsed: true })
+      assert.equal(updatedPrefs.zoomPct, 160)
+      assert.equal(updatedPrefs.toolbarCollapsed, true)
+
+      const updatedSettings = await worker.request('pet.updateSettings', {
+        persona: 'kuudere',
+        panelBackground: 'stage',
+        maxFps: 60
+      })
+      assert.equal(updatedSettings.settings.persona, 'kuudere')
+      assert.equal(updatedSettings.settings.panelBackground, 'stage')
+      assert.equal(updatedSettings.settings.maxFps, 60)
+
+      await worker.emit('agent.status.changed', {
+        workspaceId: 'ws-1',
+        paneKey: 'pane-1',
+        terminalId: 't1',
+        title: 'Claude',
+        state: 'waiting',
+        receivedAt: 200
+      })
+      const afterWait = await worker.request('pet.getState', {})
+      assert.equal(afterWait.state, 'waiting')
+      assert.ok(worker.posts.some((p) => p.event === 'pet.state'))
+      assert.ok(worker.host.callsOf('statusBar.update').length > 0)
+
+      await assert.rejects(
+        worker.request('model.readAsset', { slot: 'hiyori', path: '../../etc/passwd' }),
+        /unsafe|traversal|unauthorized|unavailable/i
+      )
+
+      const sidebarMsg = await worker.command('toggle-pet')
+      assert.equal(typeof sidebarMsg, 'string')
+      assert.deepEqual(worker.refusals, [])
+    } finally {
+      await worker.deactivate()
+    }
+  })
+})

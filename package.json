@@ -1,0 +1,21 @@
+{
+  "name": "orca-live2d-pet",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "macOS (Apple Silicon / Intel) native Orca right-sidebar Live2D companion plugin (fork of HorizonZoot/orca-live2d-pet)",
+  "repository": "https://github.com/TianJingyu/orca-live2d-pet-mac",
+  "homepage": "https://github.com/TianJingyu/orca-live2d-pet-mac",
+  "scripts": {
+    "types": "orca plugin types .",
+    "typecheck": "tsc --noEmit",
+    "test": "orca plugin test .",
+    "validate": "orca plugin validate .",
+    "check": "orca plugin check .",
+    "inspect": "orca plugin inspect ."
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^5.9.3"
+  }
+}

@@ -308,6 +308,35 @@
       this.gazeAnchorNdc = { x: 0.5, y: 0.48 };
       this.gazeParameterIds = null;
       this.resizeTimer = 0;
+      this.userZoom = 1;
+      this.bottomPadding = 8;
+      this.getViewportSize = () => ({
+        width: Math.max(120, Math.round(window.innerWidth)),
+        height: Math.max(140, Math.round(window.innerHeight)),
+      });
+    }
+
+    getCssSize() {
+      const sw = Number(this.app?.screen?.width) || 0;
+      const sh = Number(this.app?.screen?.height) || 0;
+      if (sw > 0 && sh > 0) {
+        return { width: sw, height: sh };
+      }
+      const res = Number(this.app?.renderer?.resolution) || 1;
+      return {
+        width: (this.canvas?.width || 1) / res,
+        height: (this.canvas?.height || 1) / res,
+      };
+    }
+
+    setZoomFactor(factor) {
+      const next =
+        typeof factor === "number" && Number.isFinite(factor)
+          ? Math.max(0.6, Math.min(1.6, factor))
+          : 1;
+      if (Math.abs(next - this.userZoom) < 0.001) return;
+      this.userZoom = next;
+      this.fitModelToCanvas();
     }
 
     get isReady() {
@@ -332,16 +361,27 @@
       return checks;
     }
 
-    initPixi(onFrameTick) {
+    initPixi(onFrameTick, opts = {}) {
       if (window.PIXI.settings && window.PIXI.ENV?.WEBGL2 !== undefined) {
         window.PIXI.settings.PREFER_ENV = window.PIXI.ENV.WEBGL2;
       }
+      if (typeof opts.getViewportSize === "function") {
+        this.getViewportSize = opts.getViewportSize;
+      }
+      if (typeof opts.bottomPadding === "number" && Number.isFinite(opts.bottomPadding)) {
+        this.bottomPadding = opts.bottomPadding;
+      }
+      const vp = this.getViewportSize();
+      const useRetina = opts.retina === true;
+      const resolution = useRetina ? Math.min(window.devicePixelRatio || 1, 2) : 1;
       this.app = new window.PIXI.Application({
         view: this.canvas,
-        width: this.canvas.width,
-        height: this.canvas.height,
+        width: Math.max(120, Math.round(vp.width || this.canvas.width || 320)),
+        height: Math.max(140, Math.round(vp.height || this.canvas.height || 390)),
         backgroundAlpha: 0,
-        antialias: false,
+        antialias: useRetina,
+        resolution,
+        autoDensity: useRetina,
         powerPreference: "low-power",
         preserveDrawingBuffer: true,
       });
@@ -381,10 +421,9 @@
       this.model = loaded;
       this.app.stage.addChild(loaded);
 
-      const vw = Math.max(120, Math.round(window.innerWidth));
-      const vh = Math.max(140, Math.round(window.innerHeight));
-      this.canvas.width = vw;
-      this.canvas.height = vh;
+      const vp = this.getViewportSize();
+      const vw = Math.max(120, Math.round(vp.width));
+      const vh = Math.max(140, Math.round(vp.height));
       try {
         this.app.renderer.resize(vw, vh);
       } catch {}
@@ -441,11 +480,10 @@
 
     refreshGazeAnchorNdc() {
       if (!this.model || !this.canvas || !this.eyeLocalPos) return;
-      const w = this.canvas.width || 1;
-      const h = this.canvas.height || 1;
+      const { width: w, height: h } = this.getCssSize();
       const scale = this.model.scale?.x || 1;
-      const ex = (this.model.x + this.eyeLocalPos.x * scale) / w;
-      const ey = (this.model.y + this.eyeLocalPos.y * scale) / h;
+      const ex = (this.model.x + this.eyeLocalPos.x * scale) / (w || 1);
+      const ey = (this.model.y + this.eyeLocalPos.y * scale) / (h || 1);
       if (Number.isFinite(ex) && Number.isFinite(ey)) {
         this.gazeAnchorNdc = {
           x: Math.max(0.15, Math.min(0.85, ex)),
@@ -639,11 +677,11 @@
 
     resizeToViewport() {
       if (!this.isReady) return;
-      const w = Math.max(120, Math.round(window.innerWidth));
-      const h = Math.max(140, Math.round(window.innerHeight));
-      if (this.canvas.width === w && this.canvas.height === h) return;
-      this.canvas.width = w;
-      this.canvas.height = h;
+      const vp = this.getViewportSize();
+      const w = Math.max(120, Math.round(vp.width));
+      const h = Math.max(140, Math.round(vp.height));
+      const cur = this.getCssSize();
+      if (Math.round(cur.width) === w && Math.round(cur.height) === h) return;
       try {
         this.app.renderer.resize(w, h);
       } catch {}
@@ -652,16 +690,17 @@
 
     fitModelToCanvas() {
       if (!this.isReady) return;
+      const { width: cssW, height: cssH } = this.getCssSize();
+      const zoom = this.userZoom || 1;
       if (this.artBoundsLocal) {
-        const w = this.canvas.width;
-        const h = this.canvas.height;
-        const newScale = Math.min(
-          (w * 0.86) / this.artBoundsLocal.w,
-          (h * 0.82) / this.artBoundsLocal.h
-        );
+        const newScale =
+          Math.min(
+            (cssW * 0.86) / this.artBoundsLocal.w,
+            (cssH * 0.82) / this.artBoundsLocal.h
+          ) * zoom;
         this.model.scale.set(newScale);
-        this.model.x = w * 0.5 - this.artBoundsLocal.centerX * newScale;
-        this.model.y = h - 8 - this.artBoundsLocal.bottomY * newScale;
+        this.model.x = cssW * 0.5 - this.artBoundsLocal.centerX * newScale;
+        this.model.y = cssH - this.bottomPadding - this.artBoundsLocal.bottomY * newScale;
         this.refreshGazeAnchorNdc();
         this.app.render();
         return;
@@ -671,13 +710,11 @@
       const rawScaleX = this.model.scale?.x || 1;
       const rawW = w / rawScaleX;
       const rawH = h / rawScaleX;
-      const targetScale = Math.min(
-        (this.canvas.width * 0.9) / rawW,
-        (this.canvas.height * 0.86) / rawH
-      );
+      const targetScale =
+        Math.min((cssW * 0.9) / rawW, (cssH * 0.86) / rawH) * zoom;
       this.model.scale.set(targetScale);
-      this.model.x = (this.canvas.width - rawW * targetScale) / 2;
-      this.model.y = this.canvas.height - rawH * targetScale;
+      this.model.x = (cssW - rawW * targetScale) / 2;
+      this.model.y = cssH - this.bottomPadding - rawH * targetScale;
       this.refreshGazeAnchorNdc();
       this.app.render();
     }
@@ -687,19 +724,22 @@
       const gl = this.app.renderer?.gl;
       if (!gl || typeof gl.readPixels !== "function") return;
       try {
-        const w = this.canvas.width;
-        const h = this.canvas.height;
-        const px = new Uint8Array(w * h * 4);
-        gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
-        let minX = w,
-          minY = h,
+        const bw = this.canvas.width;
+        const bh = this.canvas.height;
+        const res = Number(this.app?.renderer?.resolution) || 1;
+        const cssW = bw / res;
+        const cssH = bh / res;
+        const px = new Uint8Array(bw * bh * 4);
+        gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        let minX = bw,
+          minY = bh,
           maxX = -1,
           maxY = -1;
-        for (let y = 0; y < h; y++) {
-          for (let x = 0; x < w; x++) {
-            const a = px[(y * w + x) * 4 + 3];
+        for (let y = 0; y < bh; y++) {
+          for (let x = 0; x < bw; x++) {
+            const a = px[(y * bw + x) * 4 + 3];
             if (a > ALPHA_VISIBLE) {
-              const cy = h - 1 - y;
+              const cy = bh - 1 - y;
               if (x < minX) minX = x;
               if (x > maxX) maxX = x;
               if (cy < minY) minY = cy;
@@ -708,16 +748,16 @@
           }
         }
         if (maxX <= minX || maxY <= minY) return;
-        const artW = maxX - minX + 1;
-        const artH = maxY - minY + 1;
-        const zoom = Math.min((w * 0.86) / artW, (h * 0.82) / artH);
-        if (zoom > 1.08 && zoom < 3.0) {
-          const curScale = this.model.scale.x || 1;
+        const artW = (maxX - minX + 1) / res;
+        const artH = (maxY - minY + 1) / res;
+        const fitZoom = Math.min((cssW * 0.86) / artW, (cssH * 0.82) / artH);
+        const curScale = (this.model.scale.x || 1) / (this.userZoom || 1);
+        if (fitZoom > 1.08 && fitZoom < 3.0 && curScale > 0) {
           this.artBoundsLocal = {
             w: artW / curScale,
             h: artH / curScale,
-            centerX: ((minX + maxX) * 0.5 - this.model.x) / curScale,
-            bottomY: (maxY - this.model.y) / curScale,
+            centerX: (((minX + maxX) * 0.5) / res - this.model.x) / (this.model.scale.x || 1),
+            bottomY: (maxY / res - this.model.y) / (this.model.scale.x || 1),
           };
           this.fitModelToCanvas();
         }

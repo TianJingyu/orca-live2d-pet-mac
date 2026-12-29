@@ -2,19 +2,19 @@
   "manifestVersion": 2,
   "id": "live2d-pet",
   "name": "Live2D Pet",
-  "version": "0.1.5",
-  "description": "Transparent click-through Live2D desktop companion for Orca (Windows 10/11), adapted from ccgui-plugin-live2d-pets: mirrors workspace/session agent states with gaze tracking, touch reactions, 6 personas, and built-in/on-demand models (first launch downloads a ~1 MB SHA-256-verified overlay shell via the status bar). 透明穿透 Live2D 桌面伙伴：实时同步工作区/会话状态、近场眼神跟随、点触互动与 6 套人设，首次点击底部状态栏一键下载校验约 1 MB 悬浮窗外壳后即可启用。",
+  "version": "0.2.0",
+  "description": "macOS (Apple Silicon / Intel) native Orca right-sidebar Live2D companion (zero .exe download required; also cross-platform compatible with Windows/Linux sidebar & preserving upstream Windows overlay). Fork of HorizonZoot/orca-live2d-pet, adapted from ccgui-plugin-live2d-pets: mirrors workspace/session agent states with near-field gaze tracking, 4-zone touch reactions, 6 personas, ds-h-v3 singing loop + synced lyrics, community & official sample models cached offline via trusted-worker RPC. macOS 原生 Orca 右侧栏 Live2D 看板娘插件（免下载 .exe，兼容 Apple Silicon / Intel 及 Windows/Linux 侧栏，保留上游 Windows 悬浮窗模式）：实时镜像工作区/会话状态、近场眼神跟随、四部位点触与 6 套人设，经可信 Worker 离线代理加载全部模型。",
   "icon": "assets/icon.png",
   "cover": {
     "path": "assets/cover.jpg",
-    "alt": "Orca Live2D Pet desktop companion preview syncing AI agent states and touch interactions (adapted from ccgui-plugin-live2d-pets)."
+    "alt": "Orca Live2D Pet companion preview syncing AI agent states and touch interactions (fork of HorizonZoot/orca-live2d-pet, adapted from ccgui-plugin-live2d-pets)."
   },
   "author": {
-    "name": "HorizonZoot",
-    "url": "https://github.com/HorizonZoot"
+    "name": "TianJingyu",
+    "url": "https://github.com/TianJingyu"
   },
-  "repository": "https://github.com/HorizonZoot/orca-live2d-pet",
-  "homepage": "https://github.com/HorizonZoot/orca-live2d-pet",
+  "repository": "https://github.com/TianJingyu/orca-live2d-pet-mac",
+  "homepage": "https://github.com/TianJingyu/orca-live2d-pet-mac",
   "license": "MIT",
   "engines": {
     "orca": ">=1.4.248"
@@ -31,14 +31,39 @@
     },
     {
       "kind": "settings:own"
+    },
+    {
+      "kind": "storage:own"
     }
   ],
   "contributes": {
+    "panels": [
+      {
+        "id": "live2d-stage",
+        "title": "Live2D Pet",
+        "icon": "bot",
+        "entry": "web/panel.html",
+        "ui": "html"
+      }
+    ],
     "settings": [
       {
+        "key": "displayMode",
+        "title": "Display Mode / 显示模式",
+        "description": "auto uses the built-in Orca right-sidebar panel on macOS, Linux, and Windows (zero native binary required). Choose overlay on Windows 10/11 to use the optional transparent desktop shell. auto 在全平台默认使用 Orca 原生右侧栏（免下载外壳）；Windows 10/11 可选 overlay 启用透明悬浮窗外壳。",
+        "type": "string",
+        "default": "auto",
+        "enum": ["auto", "sidebar", "overlay"],
+        "enumLabels": [
+          "Auto (Sidebar on macOS/Linux/Windows) / 自动（推荐右侧栏）",
+          "Orca Right Sidebar Panel / Orca 右侧栏面板（免外壳）",
+          "Windows Transparent Overlay Shell / Windows 透明悬浮窗外壳"
+        ]
+      },
+      {
         "key": "modelPreset",
-        "title": "Model Selection / 模型选择（选即切换 / 自动下载部署）",
-        "description": "5 built-in Live2D CDN samples load instantly (zero download); selecting ds-h-v3 / GPT / Gemini / Claude auto-downloads, SHA-256 verifies, and deploys from upstream releases; choose custom for local path or https:// URL. 内置 5 款 Live2D 官方示例经 CDN 直载；选择社区模型将自动下载校验并部署；选 custom 可使用自定义路径。",
+        "title": "Model Selection / 模型选择（选即切换 / 自动下载缓存）",
+        "description": "In sidebar mode, all 5 official Live2D samples and 4 community packs (ds-h-v3 / GPT / Gemini / Claude) are downloaded & cached locally by the trusted worker so the sandboxed panel runs 100% offline. Choose custom for a local .model3.json path. 侧栏模式下，5 款官方示例与 4 套社区模型均由可信 Worker 下载缓存到本地，供零外网沙箱面板离线渲染；选 custom 可指定本地模型路径。",
         "type": "string",
         "default": "hiyori",
         "enum": [
@@ -59,20 +84,20 @@
           "Mao (Live2D Official Sample / 官方示例)",
           "Mark (Live2D Official Sample / 官方示例)",
           "Natori (Live2D Official Sample / 官方示例)",
-          "大肥鱼 ds-h-v3 (Auto-download · Singing Loop / 自动下载 · 含唱歌循环)",
-          "GPT · Dragon Horns & Cloud (Auto-download / 自动下载部署)",
-          "Gemini · Cat Ears & Stars (Auto-download / 自动下载部署)",
-          "Claude · Reading (Auto-download / 自动下载部署)",
+          "大肥鱼 ds-h-v3 (Singing Loop · SHA-256 / 含唱歌循环)",
+          "GPT · Dragon Horns & Cloud (SHA-256 / 白发龙角与云朵)",
+          "Gemini · Cat Ears & Stars (SHA-256 / 紫发猫耳与星星)",
+          "Claude · Reading (SHA-256 / 橙发读书)",
           "Custom Local Path or HTTPS URL / 自定义本地路径或 URL"
         ]
       },
       {
         "key": "customModelPath",
         "title": "Custom Model Path or URL / 自定义模型路径 / URL",
-        "description": "Used when Model Selection is set to custom: local .model3.json file, model folder path, or https:// remote URL. 当模型选择为 custom 时生效，支持本地 .model3.json、模型目录或 https:// 地址。",
+        "description": "Used when Model Selection is set to custom: local .model3.json file, model folder path, or https:// URL (cached by worker in sidebar mode). 当模型选择为 custom 时生效，支持本地 .model3.json、模型目录或 https:// 地址（侧栏模式会经 Worker 安全缓存）。",
         "type": "string",
         "default": "",
-        "placeholder": "D:\\Models\\MyPet\\MyPet.model3.json"
+        "placeholder": "/Users/you/Models/MyPet/MyPet.model3.json"
       },
       {
         "key": "persona",
@@ -88,6 +113,18 @@
           "Airhead / 天然呆",
           "Kuudere / 三无",
           "Yandere / 病娇"
+        ]
+      },
+      {
+        "key": "panelBackground",
+        "title": "Sidebar Stage Background / 侧栏背景风格",
+        "description": "Controls the background of the right-sidebar Live2D stage: follow Orca theme cleanly or show a soft ambient gradient stage. 控制右侧栏 Live2D 舞台背景：透明跟随 Orca 主题或柔和渐变舞台。",
+        "type": "string",
+        "default": "theme",
+        "enum": ["theme", "stage"],
+        "enumLabels": [
+          "Follow Orca Theme / 透明跟随 Orca 主题",
+          "Soft Gradient Stage / 柔和渐变舞台"
         ]
       },
       {
@@ -116,8 +153,8 @@
       },
       {
         "key": "badgeVisibility",
-        "title": "Foot Status Badge / 脚边状态角标",
-        "description": "Controls the compact status pill near the character's feet (hidden by default). 控制角色脚边黑底状态胶囊的显示方式（默认隐藏）。",
+        "title": "Foot Status Badge / 脚边状态角标（悬浮窗模式）",
+        "description": "Controls the compact status pill near the character's feet in Windows overlay mode (hidden by default). 控制 Windows 悬浮窗模式下角色脚边状态胶囊的显示方式（默认隐藏）。",
         "type": "string",
         "default": "off",
         "enum": ["off", "hover", "always"],
@@ -126,7 +163,7 @@
       {
         "key": "downloadMirror",
         "title": "GitHub HTTPS Download Mirror (Optional) / GitHub HTTPS 下载镜像前缀（可选）",
-        "description": "Optional https:// mirror prefix for downloading the overlay shell or community model packs (leave blank for direct github.com; HTTPS-only and pinned SHA-256 verification remain strictly enforced). 国内拉取较慢时可填 https:// 加速前缀，仍强制校验源码固定 SHA-256。",
+        "description": "Optional https:// mirror prefix for downloading community model packs, official samples (via GitHub raw), or the Windows overlay shell. HTTPS-only and pinned SHA-256 verification remain strictly enforced. 国内拉取较慢时可填 https:// 加速前缀，仍强制 HTTPS 与源码固定 SHA-256 校验。",
         "type": "string",
         "default": "",
         "placeholder": "https://ghfast.top/"
@@ -142,12 +179,17 @@
     ],
     "commands": [
       {
+        "id": "open-sidebar",
+        "title": "Live2D Pet: Open / Toggle Right Sidebar Panel",
+        "action": "sidebar.right.toggle"
+      },
+      {
         "id": "toggle-pet",
-        "title": "Live2D Pet: Toggle Overlay / Cycle Click-Through"
+        "title": "Live2D Pet: Toggle Overlay / Cycle Click-Through (Windows)"
       },
       {
         "id": "setup-runtime",
-        "title": "Live2D Pet: Download / Repair Overlay Shell"
+        "title": "Live2D Pet: Download / Repair Windows Overlay Shell"
       },
       {
         "id": "install-model",
@@ -160,8 +202,8 @@
         "text": "Live2D",
         "icon": "bot",
         "tone": "neutral",
-        "tooltip": "Toggle Live2D desktop companion overlay",
-        "command": "toggle-pet"
+        "tooltip": "Open / toggle Live2D Pet right sidebar panel",
+        "command": "open-sidebar"
       }
     ]
   }

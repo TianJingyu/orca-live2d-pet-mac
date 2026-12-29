@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Orca Live2D Pet</title>
+  <link rel="stylesheet" href="./panel.css" />
+</head>
+<body class="bg-theme">
+  <div id="panel-root">
+    <header id="top-bar">
+      <div class="status-group" title="当前跟随的工作区/会话与 Agent 状态">
+        <span id="status-dot" class="state-dot s-idle"></span>
+        <span id="target-label">待机中</span>
+        <span id="state-pill">idle</span>
+      </div>
+      <div class="top-actions">
+        <span id="model-badge" title="当前 Live2D 模型">Hiyori</span>
+        <button id="btn-drawer-toggle" type="button" class="icon-btn" title="展开/收起控制面板" aria-expanded="true">⚙</button>
+      </div>
+    </header>
+
+    <main id="stage-wrap">
+      <div id="bubble" role="status" aria-live="polite"></div>
+      <canvas id="stage"></canvas>
+      <div id="zoom-tip">100%</div>
+
+      <div id="overlay-card" class="hidden" role="status">
+        <div class="oc-title" id="oc-title">正在准备模型…</div>
+        <div class="oc-desc" id="oc-desc">正在经可信 Worker 缓存到本地，沙箱内保持零外网运行。</div>
+        <div class="oc-progress-wrap hidden" id="oc-progress-wrap">
+          <div class="oc-progress-bar" id="oc-progress-bar"></div>
+        </div>
+        <div class="oc-detail hidden" id="oc-detail"></div>
+        <div class="oc-actions">
+          <button id="btn-retry" type="button" class="btn primary hidden">重试</button>
+          <button id="btn-switch-hiyori" type="button" class="btn hidden">切回 Hiyori</button>
+        </div>
+      </div>
+    </main>
+
+    <section id="control-drawer" aria-label="Live2D 控制面板">
+      <div class="drawer-row">
+        <label class="field-label" for="select-model">模型</label>
+        <select id="select-model" class="ctrl-select"></select>
+        <button id="btn-redownload" type="button" class="btn small" title="重新下载/校验当前模型">↻</button>
+      </div>
+
+      <div class="drawer-row hidden" id="custom-path-row">
+        <label class="field-label" for="input-custom-path">路径</label>
+        <input
+          id="input-custom-path"
+          type="text"
+          class="ctrl-input"
+          placeholder="/Users/you/Models/MyPet/MyPet.model3.json"
+        />
+        <button id="btn-apply-custom" type="button" class="btn small primary">加载</button>
+      </div>
+
+      <div class="drawer-row">
+        <label class="field-label" for="select-persona">人设</label>
+        <select id="select-persona" class="ctrl-select">
+          <option value="healing">温柔治愈 · Healing</option>
+          <option value="tsundere">傲娇 · Tsundere</option>
+          <option value="genki">元气 · Genki</option>
+          <option value="airhead">天然呆 · Airhead</option>
+          <option value="kuudere">三无 · Kuudere</option>
+          <option value="yandere">病娇 · Yandere</option>
+        </select>
+      </div>
+
+      <div class="drawer-row">
+        <label class="field-label" for="select-target">跟随</label>
+        <select id="select-target" class="ctrl-select">
+          <option value="workspace">跟随当前工作区</option>
+        </select>
+        <button id="btn-refresh-sessions" type="button" class="btn small" title="刷新会话列表">↻</button>
+      </div>
+
+      <div class="drawer-row compact-toggles">
+        <div class="zoom-group" role="group" aria-label="缩放">
+          <button id="btn-zoom-out" type="button" class="btn small" title="缩小">−</button>
+          <button id="btn-zoom-reset" type="button" class="btn small mono" title="重置为 100%">100%</button>
+          <button id="btn-zoom-in" type="button" class="btn small" title="放大">+</button>
+        </div>
+        <button id="btn-fps" type="button" class="btn small" title="切换 30 / 60 FPS">30 FPS</button>
+        <button id="btn-bg" type="button" class="btn small" title="切换背景风格">透明背景</button>
+        <button id="btn-sing" type="button" class="btn small active" title="思考入唱开关">入唱: 开</button>
+      </div>
+    </section>
+  </div>
+
+  <script src="./vendor/vendor-pixi.min.js"></script>
+  <script src="./vendor/vendor-pixi-unsafe-eval.min.js"></script>
+  <script src="./vendor/vendor-live2d.min.js"></script>
+  <script src="./vendor/vendor-live2dcubismcore.min.js"></script>
+  <script src="./vendor/vendor-live2d-display.cubism2.min.js"></script>
+  <script src="./vendor/vendor-live2d-runtime.js"></script>
+  <script src="./panel-asset-bridge.js"></script>
+  <script src="./personas.js"></script>
+  <script src="./live2d-stage.js"></script>
+  <script src="./panel-app.js"></script>
+</body>
+</html>

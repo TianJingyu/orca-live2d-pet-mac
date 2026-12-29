@@ -11,16 +11,24 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
 import { RuntimeBootstrapManager } from './bootstrap-manager'
+import { readModelAssetChunk } from './model-asset-server'
+import './protocol'
 import { SessionRegistry, WorkspaceBucket } from './session-registry'
 import { ShellProcessManager } from './shell-manager'
 import {
+  resolveEffectiveDisplayMode,
   StateMapper,
   UNASSIGNED_WS,
   type ClickMode,
+  type DownloadStatusSnapshot,
+  type EffectiveDisplayMode,
+  type ModelPresetId,
+  type PanelPrefs,
   type PetSettings,
   type PetState,
   type PetStateSnapshot,
   type PinConfig,
+  type SidebarStatePayload,
   type TargetMode
 } from './types'
 import { WorkspaceRegistry } from './workspace-registry'
@@ -28,6 +36,8 @@ import { WorkspaceRegistry } from './workspace-registry'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = resolve(HERE, '..')
 const WEB_DIR = join(PLUGIN_ROOT, 'web')
+const STORAGE_KEY_PANEL_PREFS = 'panelPrefs'
+const STORAGE_KEY_TARGET = 'targetPin'
 
 function readManifestVersion(): string {
   try {
@@ -37,7 +47,7 @@ function readManifestVersion(): string {
       return parsed.version.trim()
     }
   } catch {}
-  return '0.1.0'
+  return '0.2.0'
 }
 
 class AtomicJsonFile {
@@ -53,14 +63,20 @@ class AtomicJsonFile {
         writeFileSync(filePath, payload, 'utf8')
       }
     } catch {
-      // Best-effort local state sync.
+      // Best-effort local state sync for legacy overlay mode.
     }
   }
 }
 
+function truncateText(text: string, maxLen: number): string {
+  if (text.length <= maxLen) return text
+  return `${text.slice(0, Math.max(1, maxLen - 1))}…`
+}
+
 /**
- * Top-level OOP controller coordinating Orca host events, workspace/session state,
- * plugin settings, status bar items, and the native Live2D overlay process.
+ * Top-level controller coordinating Orca host events, workspace/session state,
+ * plugin settings, zero-network sidebar HTML panel RPC + asset proxy, status bar items,
+ * and backward-compatible Windows transparent overlay process management.
  */
 class Live2DPetController {
   private readonly orca: OrcaWorkerApi
@@ -81,6 +97,15 @@ class Live2DPetController {
 
   private bootstrapBadgeLabel = ''
   private bootstrapErrorMsg = ''
+  private downloadState: DownloadStatusSnapshot = {
+    active: false,
+    modelId: '',
+    phase: 'idle',
+    label: '',
+    percent: 0,
+    error: ''
+  }
+  private lastProgressPostAt = 0
 
   private targetMode: TargetMode = 'workspace'
   private pinnedSessionId = ''
@@ -90,6 +115,8 @@ class Live2DPetController {
   private pinPollTimer: ReturnType<typeof setInterval> | null = null
 
   private settings: PetSettings = StateMapper.normalizeSettings(null)
+  private panelPrefs: PanelPrefs = StateMapper.normalizePanelPrefs(null)
+  private settingsWriteDepth = 0
 
   constructor(orca: OrcaWorkerApi) {
     this.orca = orca
@@ -97,6 +124,14 @@ class Live2DPetController {
       this.orca.log(msg)
     )
     this.shell = new ShellProcessManager(this.bootstrap, (msg) => this.orca.log(msg))
+  }
+
+  private getEffectiveDisplayMode(): EffectiveDisplayMode {
+    return resolveEffectiveDisplayMode(this.settings.displayMode, process.platform)
+  }
+
+  private canUseCapability(kind: string): boolean {
+    return this.orca.grantedCapabilities.includes(kind)
   }
 
   private getBucket(wsId: string): WorkspaceBucket {
@@ -119,6 +154,11 @@ class Live2DPetController {
       session_id: sessionId,
       refresh_nonce: this.lastRefreshNonce
     })
+    if (this.canUseCapability('storage:own')) {
+      void this.orca.storage
+        .set(STORAGE_KEY_TARGET, { mode, sessionId })
+        .catch(() => {})
+    }
   }
 
   private clearPinnedIfRemoved(removedIds: readonly string[]): void {
@@ -126,6 +166,83 @@ class Live2DPetController {
       this.targetMode = 'workspace'
       this.pinnedSessionId = ''
       this.savePinConfig('workspace', '')
+    }
+  }
+
+  private resolveTargetDisplay(): {
+    state: PetState
+    agent: string
+    wsId: string | null
+    wsName: string
+    targetKey: string
+    displayLabel: string
+  } {
+    const wsId = this.activeWorkspaceId
+    if (this.targetMode === 'session' && this.pinnedSessionId) {
+      const rec = this.sessions.get(this.pinnedSessionId)
+      if (rec) {
+        const shortTitle = (rec.title || rec.id.slice(0, 8)).slice(0, 18)
+        const prefix = rec.agent ? `${rec.agent}: ` : ''
+        const displayLabel = `${prefix}${shortTitle}`
+        return {
+          state: rec.state,
+          agent: displayLabel,
+          wsId: rec.workspaceId,
+          wsName: rec.workspaceName || this.activeWorkspaceName,
+          targetKey: `session:${rec.id}`,
+          displayLabel
+        }
+      }
+    }
+    const state = this.computeWorkspaceState(wsId)
+    const label = this.activeWorkspaceName || ''
+    return {
+      state,
+      agent: label,
+      wsId,
+      wsName: label,
+      targetKey: `workspace:${wsId ?? ''}`,
+      displayLabel: label
+    }
+  }
+
+  private buildSidebarStatePayload(): SidebarStatePayload {
+    const target = this.resolveTargetDisplay()
+    const modelSource = this.bootstrap.resolveSidebarModelSource(this.settings)
+    return {
+      state: target.state,
+      agent: target.agent,
+      workspace_id: target.wsId ?? '',
+      workspace_name: target.wsName,
+      target_mode: this.targetMode,
+      pinned_session_id: this.pinnedSessionId,
+      target_key: target.targetKey,
+      display_label: target.displayLabel,
+      model_id: modelSource.modelId,
+      model_url: modelSource.modelUrl,
+      model_needs_download: modelSource.needsDownload,
+      model_error: modelSource.error,
+      effective_display_mode: this.getEffectiveDisplayMode(),
+      platform: process.platform,
+      data_root: this.bootstrap.dataRoot,
+      sessions: this.sessions.buildOrderedList(this.activeWorkspaceId, this.activeWorkspaceName),
+      settings: this.settings,
+      panel_prefs: this.panelPrefs,
+      catalog: this.bootstrap.listModelCatalog(),
+      download: { ...this.downloadState },
+      updatedAt: Date.now()
+    }
+  }
+
+  private postToPanels(event: 'pet.state' | 'pet.downloadProgress', payload: SidebarStatePayload | DownloadStatusSnapshot): void {
+    try {
+      if (event === 'pet.state') {
+        this.orca.panels.post('pet.state', payload as SidebarStatePayload)
+      } else {
+        this.orca.panels.post('pet.downloadProgress', payload as DownloadStatusSnapshot)
+      }
+    } catch {
+      // Ignore closed panels or shutdown races.
     }
   }
 
@@ -138,6 +255,7 @@ class Live2DPetController {
     displayLabel: string
   ): void {
     this.lastPublishedState = state
+    if (this.getEffectiveDisplayMode() !== 'overlay') return
     const modelSource = this.bootstrap.resolveModelSource(this.settings)
     const snapshot: PetStateSnapshot = {
       state,
@@ -161,29 +279,80 @@ class Live2DPetController {
     AtomicJsonFile.write(this.bootstrap.stateFile, snapshot)
   }
 
+  private modelShortName(modelId: ModelPresetId): string {
+    const entry = this.bootstrap.listModelCatalog().find((c) => c.id === modelId)
+    return entry?.shortName ?? modelId
+  }
+
   private async updateStatusBar(): Promise<void> {
     try {
-      if (this.bootstrap.isBusy()) {
-        const taskName = this.bootstrap.currentTaskLabel() || '下载资源'
+      if (this.downloadState.active || this.bootstrap.isBusy()) {
+        const label = this.downloadState.label || this.bootstrapBadgeLabel || '...'
+        const short = this.downloadState.modelId
+          ? this.modelShortName(this.downloadState.modelId as ModelPresetId)
+          : '资源'
         await this.orca.host.call('statusBar.update', {
           id: 'pet-toggle',
           icon: 'download',
-          text: `Live2D: ${taskName} ${this.bootstrapBadgeLabel || '...'}`.trim(),
-          tooltip: '正在从 GitHub Release 下载、校验 SHA-256 并部署到本地目录...',
+          text: truncateText(`Live2D: ${short} ${label}`, 64),
+          tooltip: truncateText('正在经可信 Worker 下载并校验模型资源到本机缓存目录...', 256),
           tone: 'accent',
           visible: true
         })
         return
       }
 
+      const mode = this.getEffectiveDisplayMode()
+      if (mode === 'sidebar') {
+        const sidebarModel = this.bootstrap.resolveSidebarModelSource(this.settings)
+        const short = this.modelShortName(sidebarModel.modelId)
+        const scope =
+          this.targetMode === 'session'
+            ? '锁定会话'
+            : this.activeWorkspaceName || '未聚焦工作区'
+        const statusText = sidebarModel.needsDownload
+          ? `Live2D · ${short} (待下载)`
+          : `Live2D · ${short} · ${this.lastPublishedState}`
+        const tooltip = sidebarModel.needsDownload
+          ? `模型「${short}」尚未缓存到本地；点击打开右侧栏即可自动下载并离线渲染`
+          : `右侧栏看板娘 · 模型：${short} · 跟随：${scope} · 状态：${this.lastPublishedState}（点击打开/收起右侧栏）`
+        await this.orca.host.call('statusBar.update', {
+          id: 'pet-toggle',
+          icon: sidebarModel.needsDownload ? 'download' : 'bot',
+          text: truncateText(statusText, 64),
+          tooltip: truncateText(tooltip, 256),
+          tone: sidebarModel.error
+            ? 'danger'
+            : sidebarModel.needsDownload
+              ? 'warning'
+              : this.lastPublishedState === 'waiting'
+                ? 'warning'
+                : this.lastPublishedState === 'error'
+                  ? 'danger'
+                  : this.lastPublishedState === 'thinking'
+                    ? 'accent'
+                    : this.lastPublishedState === 'done'
+                      ? 'success'
+                      : 'neutral',
+          visible: true
+        })
+        return
+      }
+
+      // Backward-compatible Windows transparent overlay mode status bar
       if (!this.bootstrap.isShellReady()) {
         await this.orca.host.call('statusBar.update', {
           id: 'pet-toggle',
           icon: 'download',
-          text: this.bootstrapErrorMsg ? 'Live2D: 外壳安装失败（点击重试）' : 'Live2D: 点击一键安装悬浮窗',
-          tooltip: this.bootstrapErrorMsg
-            ? `上次初始化失败：${this.bootstrapErrorMsg}（点击重试，或在设置页配置 GitHub 镜像前缀）`
-            : '首次使用：点击自动下载透明悬浮窗外壳（约 1 MB，SHA-256 校验）；默认模型通过 Live2D 官方 CDN 直载',
+          text: this.bootstrapErrorMsg
+            ? 'Live2D: 外壳安装失败（点击重试）'
+            : 'Live2D: 点击一键安装悬浮窗',
+          tooltip: truncateText(
+            this.bootstrapErrorMsg
+              ? `上次初始化失败：${this.bootstrapErrorMsg}（点击重试，或在设置页配置镜像前缀）`
+              : 'Windows 悬浮窗模式：运行命令「Download / Repair Windows Overlay Shell」安装校验约 1 MB 外壳；也可切回 sidebar 模式免外壳使用',
+            256
+          ),
           tone: this.bootstrapErrorMsg ? 'danger' : 'warning',
           visible: true
         })
@@ -196,12 +365,18 @@ class Live2DPetController {
         await this.orca.host.call('statusBar.update', {
           id: 'pet-toggle',
           icon: 'download',
-          text: this.bootstrapErrorMsg
-            ? `Live2D: ${pack?.id ?? '模型'} 下载失败（点击重试）`
-            : `Live2D: 点击下载模型 ${pack?.id ?? ''}`.trim(),
-          tooltip: this.bootstrapErrorMsg
-            ? `上次模型部署失败：${this.bootstrapErrorMsg}（点击重试，或在设置页配置 GitHub 镜像前缀）`
-            : `点击自动下载并部署 ${pack?.displayName ?? this.settings.modelPreset} 到本地目录`,
+          text: truncateText(
+            this.bootstrapErrorMsg
+              ? `Live2D: ${pack?.id ?? '模型'} 下载失败（重试）`
+              : `Live2D: 待下载 ${pack?.id ?? ''}`,
+            64
+          ),
+          tooltip: truncateText(
+            this.bootstrapErrorMsg
+              ? `上次模型部署失败：${this.bootstrapErrorMsg}`
+              : `请运行命令下载并部署 ${pack?.displayName ?? this.settings.modelPreset}`,
+            256
+          ),
           tone: this.bootstrapErrorMsg ? 'danger' : 'warning',
           visible: true
         })
@@ -218,17 +393,23 @@ class Live2DPetController {
       const pinned =
         this.targetMode === 'session' ? this.sessions.get(this.pinnedSessionId) : undefined
       const scopeTag = pinned
-        ? ` [📌${pinned.agent || '会话'}:${(pinned.title || pinned.id).slice(0, 14)}]`
+        ? ` [${pinned.agent || '会话'}:${(pinned.title || pinned.id).slice(0, 12)}]`
         : this.activeWorkspaceName
           ? ` [${this.activeWorkspaceName}]`
           : ''
       await this.orca.host.call('statusBar.update', {
         id: 'pet-toggle',
         icon: 'bot',
-        text: this.visible ? `Live2D: ${this.lastPublishedState}${scopeTag} (${modeLabel})` : 'Live2D: off',
-        tooltip: this.visible
-          ? `${pinned ? `已固定会话：${pinned.title || pinned.id}` : `跟随工作区：${this.activeWorkspaceName || '未聚焦'}`} · 模型：${modelSource.modelId} · 右键角色切换会话 · 点击状态栏切换穿透/隐藏`
-          : '点击显示 Live2D 桌宠',
+        text: truncateText(
+          this.visible ? `Live2D: ${this.lastPublishedState}${scopeTag} (${modeLabel})` : 'Live2D: off',
+          64
+        ),
+        tooltip: truncateText(
+          this.visible
+            ? `${pinned ? `已固定会话：${pinned.title || pinned.id}` : `跟随工作区：${this.activeWorkspaceName || '未聚焦'}`} · 模型：${modelSource.modelId}`
+            : 'Live2D 悬浮窗已隐藏',
+          256
+        ),
         tone:
           this.lastPublishedState === 'waiting'
             ? 'warning'
@@ -246,30 +427,20 @@ class Live2DPetController {
     }
   }
 
-  publishCurrentState(): void {
-    const wsId = this.activeWorkspaceId
-    if (this.targetMode === 'session' && this.pinnedSessionId) {
-      const rec = this.sessions.get(this.pinnedSessionId)
-      if (rec) {
-        const shortTitle = (rec.title || rec.id.slice(0, 8)).slice(0, 18)
-        const prefix = rec.agent ? `${rec.agent}: ` : ''
-        const displayLabel = `📌 ${prefix}${shortTitle}`
-        this.writeStateSnapshot(
-          rec.state,
-          displayLabel,
-          rec.workspaceId,
-          rec.workspaceName || this.activeWorkspaceName,
-          `session:${rec.id}`,
-          displayLabel
-        )
-        void this.updateStatusBar()
-        return
-      }
-    }
-    const state = this.computeWorkspaceState(wsId)
-    const label = this.activeWorkspaceName || ''
-    this.writeStateSnapshot(state, label, wsId, label, `workspace:${wsId ?? ''}`, label)
+  publishCurrentState(): SidebarStatePayload {
+    const target = this.resolveTargetDisplay()
+    this.writeStateSnapshot(
+      target.state,
+      target.agent,
+      target.wsId,
+      target.wsName,
+      target.targetKey,
+      target.displayLabel
+    )
+    const payload = this.buildSidebarStatePayload()
+    this.postToPanels('pet.state', payload)
     void this.updateStatusBar()
+    return payload
   }
 
   private scheduleBucketDoneRelease(wsId: string, bucket: WorkspaceBucket): void {
@@ -283,10 +454,9 @@ class Live2DPetController {
   async syncFocusedWorkspace(rawWsId: string | null, rawWsName: string): Promise<void> {
     const mySeq = ++this.syncSeq
     if (rawWsId && !this.workspaces.isKnown(rawWsId)) {
-      // Refresh workspace aliases once if a brand-new workspace arrived before workspace.list saw it.
       await this.seedWorkspaceMetadata()
     }
-    let canonicalWsId = this.workspaces.resolveCanonicalId(rawWsId, rawWsName)
+    const canonicalWsId = this.workspaces.resolveCanonicalId(rawWsId, rawWsName)
     if (mySeq !== this.syncSeq) return
 
     this.activeWorkspaceId = canonicalWsId
@@ -510,7 +680,8 @@ class Live2DPetController {
 
   private async refreshAllWorkspaceSessions(): Promise<void> {
     try {
-      if (this.orca.host.has('agent.listSessions')) {
+      // Only call agent.listSessions when history:read is explicitly granted (avoids capability_denied).
+      if (this.canUseCapability('history:read') && this.orca.host.has('agent.listSessions')) {
         const hist = await this.orca.host.call('agent.listSessions', { limit: 100 })
         for (const item of hist.sessions) {
           this.sessions.recordHistoryTitle(item.sessionId, item.title)
@@ -603,7 +774,19 @@ class Live2DPetController {
     }
   }
 
+  private setDownloadProgress(next: DownloadStatusSnapshot, forcePost = false): void {
+    this.downloadState = next
+    this.bootstrapBadgeLabel = next.label
+    const now = Date.now()
+    if (forcePost || next.phase !== 'downloading' || now - this.lastProgressPostAt >= 150) {
+      this.lastProgressPostAt = now
+      this.postToPanels('pet.downloadProgress', { ...next })
+      void this.updateStatusBar()
+    }
+  }
+
   private startShell(): boolean {
+    if (this.getEffectiveDisplayMode() !== 'overlay') return false
     if (this.shell.isRunning()) return true
     if (!this.bootstrap.resolveShellExecutable()) {
       void this.updateStatusBar()
@@ -628,6 +811,9 @@ class Live2DPetController {
   }
 
   private async runShellBootstrap(): Promise<string> {
+    if (process.platform !== 'win32') {
+      return 'macOS / Linux 使用 Orca 原生右侧栏 Live2D 面板，无需下载任何悬浮窗外壳。'
+    }
     if (this.bootstrap.isBusy()) {
       return '正在下载组件，请稍候...'
     }
@@ -635,74 +821,323 @@ class Live2DPetController {
       this.shell.stop()
     }
     this.bootstrapErrorMsg = ''
-    this.bootstrapBadgeLabel = '准备中'
-    void this.updateStatusBar()
+    this.setDownloadProgress(
+      { active: true, modelId: '', phase: 'downloading', label: '准备中', percent: 0, error: '' },
+      true
+    )
     try {
-      await this.bootstrap.bootstrapShellFromRelease(
-        this.settings.downloadMirror,
-        (progress) => {
-          this.bootstrapBadgeLabel = progress.label
-          void this.updateStatusBar()
-        }
+      await this.bootstrap.bootstrapShellFromRelease(this.settings.downloadMirror, (progress) => {
+        this.setDownloadProgress({
+          active: progress.phase !== 'done',
+          modelId: '',
+          phase: progress.phase,
+          label: progress.label,
+          percent: progress.percent ?? 0,
+          error: ''
+        })
+      })
+      this.setDownloadProgress(
+        { active: false, modelId: '', phase: 'done', label: '就绪', percent: 100, error: '' },
+        true
       )
-      this.bootstrapBadgeLabel = ''
       this.visible = true
       this.clickMode = 'smart'
       const source = this.bootstrap.resolveModelSource(this.settings)
       if (source.needsDownload) {
         await this.runSelectedModelInstall()
-      } else {
+      } else if (this.getEffectiveDisplayMode() === 'overlay') {
         this.startShell()
-        this.publishCurrentState()
       }
-      return '透明悬浮窗外壳安装完成，已启动桌宠！'
+      this.publishCurrentState()
+      return 'Windows 透明悬浮窗外壳安装完成！'
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       this.bootstrapErrorMsg = msg
-      this.bootstrapBadgeLabel = ''
+      this.setDownloadProgress(
+        { active: false, modelId: '', phase: 'error', label: '失败', percent: 0, error: msg },
+        true
+      )
       this.orca.log(`shell bootstrap failed: ${msg}`)
-      void this.updateStatusBar()
       throw new Error(`悬浮窗外壳安装失败：${msg}`)
     }
   }
 
-  private async runSelectedModelInstall(): Promise<string> {
-    const pack = RuntimeBootstrapManager.getDownloadablePack(this.settings.modelPreset)
-    if (!pack) {
-      return `当前模型「${this.settings.modelPreset}」为 CDN 直载或自定义路径，无需下载模型包。`
+  private async runSelectedModelInstall(presetOverride?: ModelPresetId): Promise<{
+    ok: boolean
+    modelId: ModelPresetId
+    modelUrl: string
+    error?: string
+  }> {
+    const targetPreset = presetOverride ?? this.settings.modelPreset
+    const needsCustomRemote =
+      targetPreset === 'custom' && /^https:\/\//i.test(this.settings.customModelPath.trim())
+    const isDownloadable =
+      Boolean(RuntimeBootstrapManager.getDownloadablePack(targetPreset)) ||
+      Boolean(RuntimeBootstrapManager.getOfficialSample(targetPreset)) ||
+      needsCustomRemote
+
+    if (!isDownloadable) {
+      const resolved = this.bootstrap.resolveSidebarModelSource({
+        modelPreset: targetPreset,
+        customModelPath: this.settings.customModelPath
+      })
+      return {
+        ok: !resolved.error,
+        modelId: targetPreset,
+        modelUrl: resolved.modelUrl,
+        error: resolved.error || undefined
+      }
     }
+
     if (this.bootstrap.isBusy()) {
-      return '正在执行下载部署任务，请稍候...'
+      return {
+        ok: false,
+        modelId: targetPreset,
+        modelUrl: '',
+        error: '已有下载任务进行中，请稍候...'
+      }
     }
+
     this.bootstrapErrorMsg = ''
-    this.bootstrapBadgeLabel = '准备中'
-    void this.updateStatusBar()
+    this.setDownloadProgress(
+      {
+        active: true,
+        modelId: targetPreset,
+        phase: 'downloading',
+        label: '准备中',
+        percent: 0,
+        error: ''
+      },
+      true
+    )
+
     try {
-      await this.bootstrap.installModelPack(
-        pack.id,
-        this.settings.downloadMirror,
-        (progress) => {
-          this.bootstrapBadgeLabel = progress.label
-          void this.updateStatusBar()
-        }
+      await this.bootstrap.installAnyModel(this.settings, targetPreset, (progress) => {
+        this.setDownloadProgress({
+          active: progress.phase !== 'done',
+          modelId: targetPreset,
+          phase: progress.phase,
+          label: progress.label,
+          percent: progress.percent ?? 0,
+          error: ''
+        })
+      })
+      this.setDownloadProgress(
+        {
+          active: false,
+          modelId: targetPreset,
+          phase: 'done',
+          label: '就绪',
+          percent: 100,
+          error: ''
+        },
+        true
       )
-      this.bootstrapBadgeLabel = ''
       this.publishCurrentState()
-      if (this.visible && this.bootstrap.isShellReady() && !this.shell.isRunning()) {
+      if (
+        this.visible &&
+        this.getEffectiveDisplayMode() === 'overlay' &&
+        this.bootstrap.isShellReady() &&
+        !this.shell.isRunning()
+      ) {
         this.startShell()
       }
-      return `模型「${pack.displayName}」已自动下载校验并部署完成！`
+      const resolved = this.bootstrap.resolveSidebarModelSource(this.settings)
+      return {
+        ok: true,
+        modelId: targetPreset,
+        modelUrl: resolved.modelUrl
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       this.bootstrapErrorMsg = msg
-      this.bootstrapBadgeLabel = ''
-      this.orca.log(`model install failed (${pack.id}): ${msg}`)
-      void this.updateStatusBar()
-      throw new Error(`模型「${pack.displayName}」下载部署失败：${msg}`)
+      this.setDownloadProgress(
+        {
+          active: false,
+          modelId: targetPreset,
+          phase: 'error',
+          label: '失败',
+          percent: 0,
+          error: msg
+        },
+        true
+      )
+      this.orca.log(`model install failed (${targetPreset}): ${msg}`)
+      this.publishCurrentState()
+      return {
+        ok: false,
+        modelId: targetPreset,
+        modelUrl: '',
+        error: msg
+      }
+    }
+  }
+
+  private async persistSettingsPatch(patch: Partial<PetSettings>): Promise<SidebarStatePayload> {
+    const allowedKeys: (keyof PetSettings)[] = [
+      'displayMode',
+      'modelPreset',
+      'customModelPath',
+      'persona',
+      'panelBackground',
+      'maxFps',
+      'enableSing',
+      'singDelaySec',
+      'badgeVisibility',
+      'downloadMirror'
+    ]
+    const merged: Record<string, unknown> = { ...this.settings }
+    for (const key of allowedKeys) {
+      if (key in patch && patch[key] !== undefined) {
+        merged[key] = patch[key]
+      }
+    }
+    const normalized = StateMapper.normalizeSettings(merged)
+    const prevMode = this.getEffectiveDisplayMode()
+    this.settings = normalized
+    const nextMode = this.getEffectiveDisplayMode()
+
+    if (prevMode === 'overlay' && nextMode === 'sidebar') {
+      this.shell.stop()
+    } else if (prevMode === 'sidebar' && nextMode === 'overlay' && this.bootstrap.isShellReady()) {
+      this.startShell()
+    }
+
+    if (this.canUseCapability('settings:own')) {
+      this.settingsWriteDepth++
+      try {
+        for (const key of allowedKeys) {
+          if (key in patch && patch[key] !== undefined) {
+            try {
+              await this.orca.settings.set(key, normalized[key])
+            } catch (err) {
+              this.orca.log(`settings.set(${key}) failed: ${String(err)}`)
+            }
+          }
+        }
+      } finally {
+        this.settingsWriteDepth--
+      }
+      this.settings = normalized
+    }
+    return this.publishCurrentState()
+  }
+
+  private registerPanelHandlers(): void {
+    this.disposables.push(
+      this.orca.panels.handle('pet.getState', () => {
+        return this.buildSidebarStatePayload()
+      })
+    )
+
+    this.disposables.push(
+      this.orca.panels.handle('pet.selectModel', async (input) => {
+        const patch: Partial<PetSettings> = { modelPreset: input.presetId }
+        if (typeof input.customModelPath === 'string') {
+          patch.customModelPath = input.customModelPath
+        }
+        const payload = await this.persistSettingsPatch(patch)
+        return payload
+      })
+    )
+
+    this.disposables.push(
+      this.orca.panels.handle('pet.downloadModel', async (input) => {
+        return await this.runSelectedModelInstall(input?.presetId)
+      })
+    )
+
+    this.disposables.push(
+      this.orca.panels.handle('pet.updateSettings', async (input) => {
+        return await this.persistSettingsPatch(input ?? {})
+      })
+    )
+
+    this.disposables.push(
+      this.orca.panels.handle('pet.updatePanelPrefs', async (input) => {
+        const next = StateMapper.normalizePanelPrefs({
+          ...this.panelPrefs,
+          ...(input ?? {})
+        })
+        this.panelPrefs = next
+        if (this.canUseCapability('storage:own')) {
+          try {
+            await this.orca.storage.set(STORAGE_KEY_PANEL_PREFS, { ...next })
+          } catch {
+            // Non-fatal.
+          }
+        }
+        this.publishCurrentState()
+        return next
+      })
+    )
+
+    this.disposables.push(
+      this.orca.panels.handle('pet.selectTarget', async (input) => {
+        const nextMode: TargetMode =
+          input?.mode === 'session' && input?.sessionId ? 'session' : 'workspace'
+        const nextSession = nextMode === 'session' ? String(input.sessionId) : ''
+        this.targetMode = nextMode
+        this.pinnedSessionId = nextSession
+        this.savePinConfig(nextMode, nextSession)
+        if (nextMode === 'session' && !this.sessions.has(nextSession)) {
+          await this.refreshAllWorkspaceSessions()
+        }
+        return this.publishCurrentState()
+      })
+    )
+
+    this.disposables.push(
+      this.orca.panels.handle('pet.refreshSessions', async () => {
+        await this.refreshAllWorkspaceSessions()
+        return this.publishCurrentState()
+      })
+    )
+
+    this.disposables.push(
+      this.orca.panels.handle('model.readAsset', (input) => {
+        return readModelAssetChunk(input, this.bootstrap, this.settings)
+      })
+    )
+  }
+
+  private async loadPersistedState(): Promise<void> {
+    if (this.canUseCapability('settings:own')) {
+      try {
+        const rawSettings = await this.orca.settings.get()
+        this.settings = StateMapper.normalizeSettings(rawSettings)
+      } catch {
+        // Fall back to defaults if settings store is not yet ready.
+      }
+    }
+
+    if (this.canUseCapability('storage:own')) {
+      try {
+        const savedPrefs = await this.orca.storage.get(STORAGE_KEY_PANEL_PREFS)
+        if (savedPrefs && typeof savedPrefs === 'object' && !Array.isArray(savedPrefs)) {
+          this.panelPrefs = StateMapper.normalizePanelPrefs(savedPrefs as Record<string, unknown>)
+        }
+      } catch {
+        // Non-fatal.
+      }
+      try {
+        const savedTarget = await this.orca.storage.get(STORAGE_KEY_TARGET)
+        if (savedTarget && typeof savedTarget === 'object' && !Array.isArray(savedTarget)) {
+          const obj = savedTarget as { mode?: unknown; sessionId?: unknown }
+          if (obj.mode === 'session' && typeof obj.sessionId === 'string' && obj.sessionId) {
+            this.targetMode = 'session'
+            this.pinnedSessionId = obj.sessionId
+          }
+        }
+      } catch {
+        // Non-fatal.
+      }
     }
   }
 
   async start(): Promise<void> {
+    this.registerPanelHandlers()
+
     this.disposables.push(
       this.orca.commands.register('setup-runtime', async () => {
         return await this.runShellBootstrap()
@@ -711,18 +1146,27 @@ class Live2DPetController {
 
     this.disposables.push(
       this.orca.commands.register('install-model', async () => {
-        return await this.runSelectedModelInstall()
+        const res = await this.runSelectedModelInstall()
+        if (!res.ok) {
+          throw new Error(`模型「${res.modelId}」下载缓存失败：${res.error ?? '未知错误'}`)
+        }
+        return `模型「${res.modelId}」已缓存到本地并可离线渲染！`
       })
     )
 
     this.disposables.push(
       this.orca.commands.register('toggle-pet', async () => {
+        if (this.getEffectiveDisplayMode() === 'sidebar') {
+          return '当前为 Orca 原生右侧栏模式（免下载外壳）。请点击底部状态栏 Live2D 图标或命令面板「Live2D Pet: Open / Toggle Right Sidebar Panel」打开右侧栏。'
+        }
         if (!this.bootstrap.isShellReady()) {
           return await this.runShellBootstrap()
         }
         const modelSource = this.bootstrap.resolveModelSource(this.settings)
         if (modelSource.needsDownload) {
-          return await this.runSelectedModelInstall()
+          const res = await this.runSelectedModelInstall()
+          if (!res.ok) throw new Error(res.error ?? '模型下载失败')
+          return `模型「${res.modelId}」已下载部署完成！`
         }
         const running = this.shell.isRunning()
         if (this.visible && running && this.clickMode === 'smart') {
@@ -761,27 +1205,38 @@ class Live2DPetController {
       })
     )
 
-    try {
-      const rawSettings = await this.orca.settings.get()
-      this.settings = StateMapper.normalizeSettings(rawSettings)
-    } catch {
-      // Fall back to defaults if settings store is not yet ready.
-    }
+    await this.loadPersistedState()
+
     this.disposables.push(
       this.orca.settings.onDidChange(() => {
+        if (this.settingsWriteDepth > 0) return
         void this.orca.settings
           .get()
           .then((raw) => {
             const prevPreset = this.settings.modelPreset
+            const prevCustomPath = this.settings.customModelPath
+            const prevMode = this.getEffectiveDisplayMode()
             this.settings = StateMapper.normalizeSettings(raw)
-            const source = this.bootstrap.resolveModelSource(this.settings)
-            this.publishCurrentState()
-            if (
-              source.needsDownload &&
-              (this.settings.modelPreset !== prevPreset || !this.bootstrap.isBusy())
+            const nextMode = this.getEffectiveDisplayMode()
+            if (prevMode === 'overlay' && nextMode === 'sidebar') {
+              this.shell.stop()
+            } else if (
+              prevMode === 'sidebar' &&
+              nextMode === 'overlay' &&
+              this.bootstrap.isShellReady()
             ) {
-              // Selecting a downloadable model in Settings triggers one-click download & deployment automatically.
-              void this.runSelectedModelInstall().catch(() => {})
+              this.startShell()
+            }
+            this.publishCurrentState()
+
+            const presetChanged =
+              this.settings.modelPreset !== prevPreset ||
+              this.settings.customModelPath !== prevCustomPath
+            if (presetChanged && !this.bootstrap.isBusy()) {
+              const sidebarSource = this.bootstrap.resolveSidebarModelSource(this.settings)
+              if (sidebarSource.needsDownload) {
+                void this.runSelectedModelInstall().catch(() => {})
+              }
             }
           })
           .catch(() => {})
@@ -791,20 +1246,22 @@ class Live2DPetController {
     await this.seedWorkspaceMetadata()
     await this.refreshAllWorkspaceSessions()
 
-    mkdirSync(this.bootstrap.runtimeDir, { recursive: true })
-    this.applyPinFile()
-    try {
-      this.pinWatcher = watch(this.bootstrap.runtimeDir, (_event, filename) => {
-        if (!filename || filename.startsWith('pet-pin.json')) {
-          this.applyPinFile()
-        }
-      })
-      this.pinWatcher.unref()
-    } catch {
-      // Fallback poll covers platforms where fs.watch misses atomic renames.
+    if (this.getEffectiveDisplayMode() === 'overlay') {
+      mkdirSync(this.bootstrap.runtimeDir, { recursive: true })
+      this.applyPinFile()
+      try {
+        this.pinWatcher = watch(this.bootstrap.runtimeDir, (_event, filename) => {
+          if (!filename || filename.startsWith('pet-pin.json')) {
+            this.applyPinFile()
+          }
+        })
+        this.pinWatcher.unref()
+      } catch {
+        // Fallback poll covers platforms where fs.watch misses atomic renames.
+      }
+      this.pinPollTimer = setInterval(() => this.applyPinFile(), 600)
+      this.pinPollTimer.unref()
     }
-    this.pinPollTimer = setInterval(() => this.applyPinFile(), 600)
-    this.pinPollTimer.unref()
 
     try {
       const ctx = await this.orca.host.call('workspace.readContext', undefined)
@@ -813,7 +1270,7 @@ class Live2DPetController {
       this.publishCurrentState()
     }
 
-    if (this.visible && this.bootstrap.isShellReady()) {
+    if (this.getEffectiveDisplayMode() === 'overlay' && this.visible && this.bootstrap.isShellReady()) {
       this.startShell()
     } else {
       void this.updateStatusBar()

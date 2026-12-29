@@ -1,159 +1,159 @@
-# Orca Live2D Pet
+# Orca Live2D Pet for macOS (`orca-live2d-pet-mac`)
 
 **[简体中文](#简体中文) · [English](#english)**
 
-**给你的 Orca AI，一个鲜活的桌面伙伴 · A lively transparent Live2D desktop companion for Orca (Windows 10/11).**
+**专为 macOS（Apple Silicon / Intel）打造的 Orca 原生右侧栏 Live2D 看板娘插件 · 免下载 `.exe` / `.app` 外壳，零外网沙箱离线渲染 · Native Orca right-sidebar Live2D companion for macOS (zero native shell required).**
 
 [![Live2D Pet Demo: thinking, working, waiting, done, and touch interactions](https://raw.githubusercontent.com/MurasameCyan/ccgui-plugin-live2d-pets/main/docs/media/hero.gif)](https://raw.githubusercontent.com/MurasameCyan/ccgui-plugin-live2d-pets/main/docs/media/hero.mp4)
 
-[Watch HD MP4 Demo / 观看高清 MP4 演示](https://raw.githubusercontent.com/MurasameCyan/ccgui-plugin-live2d-pets/main/docs/media/hero.mp4) · 24s loop · silent
-
-> Preview artwork & demo come from upstream [MurasameCyan/ccgui-plugin-live2d-pets](https://github.com/MurasameCyan/ccgui-plugin-live2d-pets) (`ds-h-v3`). This repository and its releases **do not bundle any third-party binary model files**—official Live2D sample models load directly from CDN, and community packs download on demand from upstream releases.
+> 本仓（[`TianJingyu/orca-live2d-pet-mac`](https://github.com/TianJingyu/orca-live2d-pet-mac)）基于 MIT 开源项目 [`HorizonZoot/orca-live2d-pet`](https://github.com/HorizonZoot/orca-live2d-pet) Fork 适配而来，上游设计、台词人设、演示图与社区模型发布源致谢 [`MurasameCyan/ccgui-plugin-live2d-pets`](https://github.com/MurasameCyan/ccgui-plugin-live2d-pets)。
+> **本仓库绝不打包任何第三方 Live2D 模型二进制文件**——全部模型均在你选中后经可信 Node Worker 安全下载并缓存到本机用户目录，右侧栏 HTML Panel 沙箱内保持 100% 零外网请求。
 
 ---
 
 <a id="简体中文"></a>
 ## 简体中文
 
-本项目基于开源项目 [MurasameCyan/ccgui-plugin-live2d-pets](https://github.com/MurasameCyan/ccgui-plugin-live2d-pets)（Fork 参考：[HorizonZoot/ccgui-plugin-live2d-pets](https://github.com/HorizonZoot/ccgui-plugin-live2d-pets)）适配开发，专为 [Orca](https://github.com/stablyai/orca) 打造的无边框透明悬浮 Live2D 桌面伙伴插件（Windows 10/11）。
+### 一、为什么做这个 Mac 版 Fork？
 
-### 一、安装与首次启用（必读）
+上游 [`HorizonZoot/orca-live2d-pet`](https://github.com/HorizonZoot/orca-live2d-pet) 默认面向 Windows 桌面透明悬浮窗外壳（`orca-live2d-pet-shell.exe`）。在 macOS 上无需也无法运行 Windows `.exe`，因此本仓将核心运行形态升级为 **Orca 原生右侧栏 HTML Panel**：
 
-> **为什么第一次安装后，还需要点击下载一个约 1 MB 的执行文件？**
-> 1. **商店规范与架构原因**：Orca 仅提供侧边栏/标签页沙盒视图，无法直接在主窗口外绘制透明穿透的桌面悬浮层；同时 Orca 社区插件商店**禁止仓库内提交 `.exe` 二进制文件**。因此本插件将透明悬浮窗外壳 `orca-live2d-pet-shell.exe`（Rust + WebView2，源码完全公开在 [`shell/`](shell/)）独立托管在 GitHub Release。
-> 2. **零静默下载，完全由你触发**：安装插件后**不会自动弹出桌宠，也不会在后台静默下载任何程序**，必须由你主动点击一次状态栏入口后才会拉取。
-> 3. **防篡改校验**：下载全程强制 `https://`，并严格对照源码中硬编码的 **ZIP + EXE 双重 SHA-256** 校验，校验不通过会直接中止。
+- **零原生外壳依赖**：不下载 `.exe`，不编译 `.app`，开箱适配 **Apple Silicon（M1/M2/M3/M4）与 Intel Mac**（同时也兼容 Windows / Linux 的 Orca 侧栏模式）。
+- **零外网沙箱渲染**：遵守 Orca HTML Panel 沙箱规则（禁止面板直连外网）。所有模型资产（`.model3.json` / `.moc3` / `.png` / `.motion3.json` / `.physics3.json` / `.exp3.json`）均由 **Node `trusted-worker`** 缓存到本机，再经 **分片 RPC 代理（512 KiB/片）** 注入沙箱内的 PixiJS + Live2D 运行时，支持 Retina 高清渲染。
+- **保留上游全部能力与兼容**：完整支持 **大肥鱼 `ds-h-v3` 思考入唱与同步歌词**、**Gemini / Claude / GPT** 社区角色、**5 款官方示例**、**自定义本地 `.model3.json`**、**6 套性格人设** 与 **会话锁定**；上游 Windows 透明悬浮窗代码（`shell/`、`web/index.html`、`displayMode: "overlay"`）完整保留。
 
-#### 3 步快速上手
-1. **安装插件**
-   - 在 Orca 中打开 **Settings → Plugins**，从社区目录搜索 **Live2D Pet** 点击 **Install**（或运行 `orca plugin install HorizonZoot/orca-live2d-pet`），按提示确认只读状态与配置权限（`agent:read`、`workspace:read`、`settings:own`）。
-2. **首次一键下载并启动悬浮窗外壳（仅首次需要）**
-   - 启用插件后，点击 **Orca 窗口底部状态栏** 的 **`Live2D: 点击一键安装悬浮窗`**（或在命令面板执行 `Live2D Pet: Download / Repair Overlay Shell`）。
-   - 插件会自动下载约 `1 MB` 的 `orca-live2d-pet-shell.exe`、完成 SHA-256 校验并解压至 `%APPDATA%\orca\plugin-data\live2d-pet\bin\`，随后**立即在工作区角落弹出桌宠**（默认经 CDN 直载 Live2D 官方示例 `Hiyori`，免下载模型立即可用）。
-   - *国内网络提示*：若直连 GitHub Release 较慢，请先在 **Settings → Plugins → Live2D Pet** 中填写「GitHub HTTPS 下载镜像前缀（可选）」（例如 `https://ghfast.top/`），再点击状态栏安装；即使走镜像，依然强制校验源码内固定的 SHA-256。
-3. **自由换模型与性格人设**
-   - 打开 **Settings → Plugins → Live2D Pet**：
-     - **模型选择**：可直接切换 5 款 Live2D 官方示例（零下载），或选中 `大肥鱼 ds-h-v3` / `GPT` / `Gemini` / `Claude` 自动从上游 Release 下载、校验并热切换，也支持 `custom` 填本地 `.model3.json` 或 `https://` URL。
-     - **台词人设**：支持 6 套人设（温柔治愈 / 傲娇 / 元气 / 天然呆 / 三无 / 病娇），修改后实时生效。
+### 二、快速安装与启用（macOS）
 
-### 二、日常使用与交互操作
+#### 方式 A：通过 CLI 一键安装（推荐）
+```sh
+orca plugin install TianJingyu/orca-live2d-pet-mac
+```
+Orca 会展示插件请求的最小权限清单与审批指纹（`agent:read`、`workspace:read`、`settings:own`、`storage:own`），确认无误后按提示加上 `--approve <fingerprint>` 启用即可。
 
-| 操作 | 效果 |
-| --- | --- |
-| **左键点触角色**（头 / 手 / 腿 / 身体） | 触发不同部位动作反馈与人设台词气泡 |
-| **按住角色拖拽** | 拖动到工作区任意位置，自动记忆最近的左/右边缘锚点，缩放窗口不漂移 |
-| **鼠标悬停角色 + `Ctrl + 滚轮`** | 无级缩放角色大小（空白透明处滚轮直接穿透给底层 Orca，不误触） |
-| **右键点击角色** | 打开极简菜单：选择 **「跟随工作区」** 或 **「锁定会话 ›」** 单独盯住某个指定会话；也可重置缩放或隐藏桌宠 |
-| **点击底部状态栏 `Live2D`** | 在 **智能穿透（推荐）→ 常驻可点 → 隐藏** 之间快速循环切换 |
-| **自动隐身与截图保护** | 切进 Orca「设置 / 插件中心 / 技能 / 自动化」等非工作区页面或切出 Orca 时自动隐藏并停用渲染（后台零 GPU 占用）；在工作区按 `Win+Shift+S` 等截图时保持可见 |
+#### 方式 B：在 Orca 界面安装
+1. 打开 Orca **Settings → Plugins**；
+2. 安装仓库 `TianJingyu/orca-live2d-pet-mac`（或通过本地开发模式加载你克隆的目录）；
+3. 核对并批准插件权限（不申请 `workspace:write`、不申请终端写入/读取权限）。
 
-### 三、模型库（零体积直载 + 一键下载部署）
+#### 开始使用
+- 点击 Orca **底部状态栏的 `Live2D` 图标**（或在命令面板执行 `Live2D Pet: Open / Toggle Right Sidebar Panel`）即可展开/收起右侧栏看板娘；
+- 首次选中某个模型时，侧栏内会直接展示下载进度条与校验状态，缓存完成后自动渲染并支持离线使用；
+- 国内网络拉取 GitHub Release 较慢时，可在 **Settings → Plugins → Live2D Pet** 中填写可选的「GitHub HTTPS 下载镜像前缀」（例如 `https://ghfast.top/`），**仍严格强制 HTTPS 与源码硬编码 SHA-256 校验**。
 
-1. **内置 Live2D 官方示例（经 jsDelivr CDN 直载，免下载）**：`hiyori`、`haru`、`mao`、`mark`、`natori`（遵循 [Live2D 示例模型条款](https://www.live2d.com/eula/live2d-sample-model-terms_cn.html)）。
-2. **可选社区模型（设置页选中自动拉取、SHA-256 校验并解压至 `%APPDATA%\orca\plugin-data\live2d-pet\models\`）**：
+### 三、模型库（全部支持侧栏离线缓存）
 
-| 模型 | 预览（来自原项目） | 说明 |
+| 模型 ID | 角色说明 | 来源与校验 |
 | --- | --- | --- |
-| **大肥鱼 `ds-h-v3`** | 同顶部动态演示 | 支持思考转 `Working` 唱歌循环与同步歌词、四部位互动 |
-| **GPT · 白发龙角与云朵** (`gpt-little`) | [![GPT Preview](https://raw.githubusercontent.com/MurasameCyan/ccgui-plugin-live2d-pets/model-gpt-little-20261130/previews/gpt-little.png)](https://raw.githubusercontent.com/MurasameCyan/ccgui-plugin-live2d-pets/model-gpt-little-20261130/previews/gpt-little.png) | 147 个分块网格，解压后约 30.9 MB |
-| **Gemini · 紫发猫耳与星星** (`gemini-little`) | [![Gemini Preview](https://raw.githubusercontent.com/MurasameCyan/ccgui-plugin-live2d-pets/model-gemini-little-20261130/previews/gemini-little.png)](https://raw.githubusercontent.com/MurasameCyan/ccgui-plugin-live2d-pets/model-gemini-little-20261130/previews/gemini-little.png) | 137 个分块网格，解压后约 24.9 MB |
-| **Claude · 橙发读书** (`claude-little`) | [![Claude Preview](https://raw.githubusercontent.com/MurasameCyan/ccgui-plugin-live2d-pets/model-claude-little-20261130/previews/claude-little.png)](https://raw.githubusercontent.com/MurasameCyan/ccgui-plugin-live2d-pets/model-claude-little-20261130/previews/claude-little.png) | 眼部差分与翻书姿态，解压后约 11.8 MB |
+| `ds-h-v3` | **大肥鱼 ds-h-v3**（支持 `Working` 唱歌循环与同步歌词） | 上游 Release · 硬编码 SHA-256 |
+| `gemini-little` | **Gemini · 紫发猫耳与星星**（~24.9 MB） | 上游 Release · 硬编码 SHA-256 |
+| `claude-little` | **Claude · 橙发读书**（~11.8 MB） | 上游 Release · 硬编码 SHA-256 |
+| `gpt-little` | **GPT · 白发龙角与云朵**（~30.9 MB） | 上游 Release · 硬编码 SHA-256 |
+| `hiyori` / `haru` / `mao` / `mark` / `natori` | **5 款 Live2D 官方示例** | Worker 经 jsDelivr / GitHub raw 缓存到本地离线目录 |
+| `custom` | **自定义模型**（本地 `.model3.json` / 模型目录 / `https://` 地址） | 本机目录只读白名单校验 / HTTPS Worker 缓存 |
 
-3. **自定义模型**：在设置页将「模型选择」设为 `custom`，填入本地 `.model3.json` 文件路径、模型目录路径或 `https://` 远程地址。
+### 四、侧栏交互与快捷控制
 
-### 四、本地开发构建
-```powershell
-# 1. 编译原生 Win32 + WebView2 透明悬浮窗外壳 (~1 MB)
-cd shell; cargo build --release; cd ..
+- **实时状态镜像**：自动同步 Orca 工作区/指定会话状态（`idle` 待机 / `thinking` 三段式思考+大肥鱼入唱与同步歌词 / `waiting` 三段式等待 / `done` 完成保持 / `error` 异常提示）。
+- **近场眼神跟随**：指针在看板娘附近移动时自然随动，移出面板自动回正。
+- **四部位点触互动**：点击 **头 / 手 / 腿 / 身体** 触发部位动作与 **6 套人设台词气泡**（温柔治愈 / 傲娇 / 元气 / 天然呆 / 三无 / 病娇）。
+- **折叠式控制抽屉**（右上角 `⚙` 开关）：
+  - 一键切换全部模型（显示 `✓` 已缓存或待下载体积），支持重新校验/下载与自定义路径输入；
+  - 实时切换 6 套人设、切换「跟随当前工作区 / 锁定指定会话」并手动刷新会话；
+  - 缩放调节（`− / 100% / +` 或 `Cmd/Ctrl + 滚轮`，`60%–160%`）；
+  - `30 / 60 FPS` 帧率切换、**透明跟随 Orca 主题 / 柔和渐变舞台** 背景切换、思考入唱开关。
 
-# 2. 校验插件清单并作为开发插件加载
-orca plugin validate .
-orca plugin dev load .
+### 五、macOS 缓存目录与彻底卸载清理
+
+插件下载缓存与运行数据均存放在插件安装目录之外，macOS 默认路径为：
+
+```text
+~/Library/Application Support/orca/plugin-data/live2d-pet/
 ```
 
-### 五、安全校验、本地访问与卸载清理
-1. **HTTPS 强制传输 + 源码硬编码 SHA-256（Fail-Closed）**：外壳固定指向 `HorizonZoot/orca-live2d-pet@v0.1.1`，源码中硬编码校验 ZIP 与 `orca-live2d-pet-shell.exe` 双重 SHA-256；4 款可选社区模型包同样硬编码 SHA-256，校验失败立即中止。所有 ZIP 解压前均解析 Central Directory 拦截路径穿越（`..`）、绝对路径、盘符与符号链接，解压后再次递归检查无符号链接。
-2. **Orca 内部视图状态只读访问（本地）**：原生外壳仅在本机以只读方式轮询 `%APPDATA%\orca\orca-profile-index.json` 与 `profiles/<id>/active-view.json`，用于在切进设置/插件中心等非工作区页面时自动隐藏悬浮窗；不修改任何内部文件、不外传任何数据，未来若 Host API 暴露顶层视图焦点将直接迁移。
-3. **Windows 低级鼠标钩子（`WH_MOUSE_LL`）**：仅在桌宠可见期间挂接（[`shell/src/mouse_hook.rs`](shell/src/mouse_hook.rs)），用于在不抢夺 Orca 窗口焦点的前提下实现 `Ctrl + 滚轮` 缩放与点击窗外关闭右键菜单；不记录、不持久化、不外传任何键鼠输入，退出时投递 `WM_QUIT` 立即卸载。
-4. **数据存储与彻底卸载清理**：下载的外壳、可选模型与偏好配置全部独立存放在 `%APPDATA%\orca\plugin-data\live2d-pet\`。卸载插件后如需彻底清理该目录，在 PowerShell 中执行：
-   ```powershell
-   Remove-Item -Recurse -Force "$env:APPDATA\orca\plugin-data\live2d-pet"
-   ```
+（Linux：`~/.config/orca/plugin-data/live2d-pet/` 或 `$XDG_CONFIG_HOME/orca/plugin-data/live2d-pet/`；Windows：`%APPDATA%\orca\plugin-data\live2d-pet\`）
+
+卸载插件后如需彻底清除所有已缓存模型文件：
+
+```sh
+rm -rf "$HOME/Library/Application Support/orca/plugin-data/live2d-pet"
+```
+
+### 六、安全设计（Fail-Closed）
+
+1. **零外网 HTML Panel + 沙箱 RPC 代理**：面板仅使用本地相对资产，无任何外链脚本/图片与内联脚本；模型文件通过 `model.readAsset` 按 `<= 512 KiB` 分片经 Worker 读取。
+2. **模型目录越权防护**：`model.readAsset` 严格限定在已授权模型槽位目录内，拦截 `..`、URL 编码穿越（`%2e%2e`）、绝对路径、盘符、空字节、符号链接逃逸，并执行文件扩展名白名单校验（仅放行 Live2D 模型/贴图/音频扩展名）；`custom` 槽位仅在当前 `modelPreset === 'custom'` 时开放。
+3. **纯 Node 安全 ZIP 解压**：完全移除 Windows PowerShell / `tar.exe` 依赖，在 Node 侧预扫描 EOCD/Central Directory，拒绝 ZIP64、加密包、非 STORE/DEFLATE 压缩、`..` 穿越、绝对路径、盘符、Unix 符号链接（`0o120000`）与解压炸弹，解压时逐文件校验 **CRC-32** 与尺寸，解压后递归检查无符号链接。
+4. **HTTPS-Only + 源码硬编码 SHA-256**：所有下载（含重定向与镜像前缀）强制 `https://`；4 套社区模型包强制对照源码硬编码的 64 位 SHA-256 摘要，校验失败立即中止。
+5. **最小权限清单**：仅申请 `agent:read`、`workspace:read`、`settings:own`、`storage:own` 四项权限；**不申请** `workspace:write`、`terminal:send`、`terminal:read`、`history:read`。
+
+### 七、本地开发与验证（macOS）
+
+```sh
+git clone https://github.com/TianJingyu/orca-live2d-pet-mac.git
+cd orca-live2d-pet-mac
+npm install
+orca plugin types .
+npx tsc --noEmit
+rm -rf node_modules  # orca plugin inspect / dev load 禁止插件目录内出现 node_modules/.bin 软链
+orca plugin test .
+orca plugin validate .
+orca plugin check .
+orca plugin inspect .
+```
+
+> **Windows 悬浮窗兼容说明**：Windows 10/11 默认也采用免外壳的 `sidebar` 模式；如仍需使用上游透明桌面悬浮窗，可在设置中将 `displayMode` 改为 `overlay`，并参考上游 `shell/` 目录及 `Live2D Pet: Download / Repair Windows Overlay Shell` 命令。
 
 ---
 
 <a id="english"></a>
 ## English
 
-Adapted from [MurasameCyan/ccgui-plugin-live2d-pets](https://github.com/MurasameCyan/ccgui-plugin-live2d-pets) (fork reference: [HorizonZoot/ccgui-plugin-live2d-pets](https://github.com/HorizonZoot/ccgui-plugin-live2d-pets)), **Orca Live2D Pet** brings a borderless, transparent, click-through Live2D desktop companion to [Orca](https://github.com/stablyai/orca) on Windows 10/11.
+This repository ([`TianJingyu/orca-live2d-pet-mac`](https://github.com/TianJingyu/orca-live2d-pet-mac)) is a **macOS-first native Orca right-sidebar fork** of MIT-licensed [`HorizonZoot/orca-live2d-pet`](https://github.com/HorizonZoot/orca-live2d-pet), adapted from [`MurasameCyan/ccgui-plugin-live2d-pets`](https://github.com/MurasameCyan/ccgui-plugin-live2d-pets).
 
-It mirrors your active workspace or a pinned session's AI agent state (`thinking`, `waiting`, `error`, `done`, `idle`), supports proximity gaze tracking, multi-zone touch interactions, `Ctrl + Wheel` resizing, edge-anchored dragging, 6 dialogue personas, and one-click model switching/downloading in Settings.
+### Highlights
+- **Zero Native Shell Binary Required**: Runs directly inside Orca's native right-sidebar HTML panel on **Apple Silicon & Intel macOS** (plus Windows/Linux sidebar mode). No `.exe` or `.app` wrapper download.
+- **100% Offline Sandboxed Panel**: Follows Orca's no-network HTML panel policy. The trusted Node worker caches models locally and streams assets to the panel over bounded `512 KiB` RPC chunks (`https://pet-model.orca.local/...`), intercepted across `fetch`, `XMLHttpRequest`, `PIXI.Texture.fromURL`, and `HTMLImageElement.src` with Retina DPR support.
+- **Full Model Catalog & Personas**: Supports `ds-h-v3` (with `Working` singing loop & synced lyrics), `gemini-little`, `claude-little`, `gpt-little`, all 5 official Live2D samples (`hiyori`, `haru`, `mao`, `mark`, `natori`), and custom local/HTTPS `.model3.json` models, plus 6 dialogue personas, near-field gaze tracking, 4-zone touch reactions, and workspace/session pinning.
+- **Backward Compatible**: Upstream Windows transparent overlay source (`shell/`, `web/index.html`, `displayMode: "overlay"`) remains intact.
 
-### 1. Installation & First-Time Setup (Read First)
+### Install on macOS
+```sh
+orca plugin install TianJingyu/orca-live2d-pet-mac
+```
+Review the requested minimal capabilities (`agent:read`, `workspace:read`, `settings:own`, `storage:own`) and confirm with the `--approve <fingerprint>` printed by Orca. Click **`Live2D`** in Orca's bottom status bar (or run `Live2D Pet: Open / Toggle Right Sidebar Panel`) to open the sidebar companion.
 
-> **Why is there a one-time ~1 MB executable download on first launch?**
-> 1. **Platform & directory policy**: Orca plugins run inside sidebar panels/tabs and cannot render a transparent click-through overlay outside Orca's panes natively, and the Orca Community Plugin Directory **prohibits committing `.exe` binaries in plugin repositories**. Therefore, the tiny Win32 + WebView2 transparent overlay shell (`orca-live2d-pet-shell.exe`, ~1 MB, full Rust source under [`shell/`](shell/)) is hosted separately as a GitHub Release asset.
-> 2. **User-initiated only (never silent)**: Installing the plugin **does not auto-download anything on startup**. Nothing is fetched until you click the status bar item or run the setup command yourself.
-> 3. **Pinned integrity verification**: All downloads require `https://` (including every redirect and optional mirror) and verify **both the ZIP archive and the extracted `orca-live2d-pet-shell.exe`** fail-closed against SHA-256 digests hardcoded in [`src/bootstrap-manager.ts`](src/bootstrap-manager.ts).
+### Local Data Directory & Cleanup
+- **macOS**: `~/Library/Application Support/orca/plugin-data/live2d-pet/`
+- **Linux**: `~/.config/orca/plugin-data/live2d-pet/` (or `$XDG_CONFIG_HOME/orca/plugin-data/live2d-pet/`)
+- **Windows**: `%APPDATA%\orca\plugin-data\live2d-pet\`
 
-#### Quick Start (3 Steps)
-1. **Install the plugin**
-   - Open **Settings → Plugins** in Orca, search **Live2D Pet** in the community marketplace and click **Install** (or run `orca plugin install HorizonZoot/orca-live2d-pet`), then approve its read-only & settings capabilities (`agent:read`, `workspace:read`, `settings:own`).
-2. **One-click overlay shell setup (first time only)**
-   - Click **`Live2D: 点击一键安装悬浮窗`** in Orca's **bottom status bar** (or run `Live2D Pet: Download / Repair Overlay Shell` from the Command Palette).
-   - The plugin downloads `orca-live2d-pet-shell.exe` (~1 MB) over HTTPS, verifies its pinned SHA-256 digests, extracts it into `%APPDATA%\orca\plugin-data\live2d-pet\bin\`, and **immediately launches the companion** using the built-in Live2D official sample `Hiyori` (loaded from jsDelivr CDN, no model download needed).
-   - *Optional mirror*: If GitHub Releases are slow in your region, set an `https://` prefix in **Settings → Plugins → Live2D Pet → GitHub HTTPS Download Mirror** before clicking install. Pinned SHA-256 verification is still strictly enforced.
-3. **Customize models & personas**
-   - Open **Settings → Plugins → Live2D Pet** to switch between 5 built-in Live2D CDN samples, auto-download any of the 4 upstream community packs (`ds-h-v3`, `gpt-little`, `gemini-little`, `claude-little`), point `custom` to your own `.model3.json` / folder / `https://` URL, or switch among 6 dialogue personas and FPS caps (`30` / `60`).
-
-### 2. Everyday Controls & Interactions
-
-| Action | Behavior |
-| --- | --- |
-| **Left-click character** (head / hand / leg / body) | Plays region-specific motion reactions and persona dialogue |
-| **Drag character** | Reposition anywhere in the workspace; auto-anchors to nearest left/right edge so window resizes never cause drift |
-| **Hover character + `Ctrl + Wheel`** | Smooth zoom in/out (scrolling over transparent background passes straight through to Orca) |
-| **Right-click character** | Minimal menu: **Follow Workspace** or **Pin Session ›** to track one specific session, reset zoom, or hide the overlay |
-| **Click `Live2D` in bottom status bar** | Cycles **Smart Click-Through (default) → Always Interactive → Hidden** |
-| **Auto-hide & screenshot friendly** | Auto-hides and pauses Live2D rendering (0% background GPU) when switching to Orca Settings/Plugins/Skills/Automations or another app; stays visible during `Win+Shift+S` screen captures |
-
-### 3. Models
-- **Built-in Live2D Official Samples (CDN, zero download)**: `hiyori`, `haru`, `mao`, `mark`, `natori` (governed by [Live2D Sample Model Terms](https://www.live2d.com/eula/live2d-sample-model-terms_en.html)).
-- **On-Demand Community Packs (auto-downloaded & SHA-256 verified from upstream releases into `%APPDATA%\orca\plugin-data\live2d-pet\models\`)**: `ds-h-v3` (with `Working` singing loop & synced lyrics), `gpt-little` (~30.9 MB), `gemini-little` (~24.9 MB), `claude-little` (~11.8 MB).
-- **Custom Model**: Choose `custom` and specify a local `.model3.json` file, model directory, or `https://` URL.
-
-### 4. Local Development
-```powershell
-# 1. Build the native Win32 + WebView2 overlay shell (~1 MB)
-cd shell; cargo build --release; cd ..
-
-# 2. Validate and load as a dev plugin
-orca plugin validate .
-orca plugin dev load .
+Remove all cached model files on macOS after uninstalling:
+```sh
+rm -rf "$HOME/Library/Application Support/orca/plugin-data/live2d-pet"
 ```
 
-### 5. Security, Local Access & Uninstall Disclosures
-1. **HTTPS-Only + Pinned Source SHA-256 (Fail-Closed)**: The overlay shell is pinned to immutable tag `HorizonZoot/orca-live2d-pet@v0.1.1` with both archive and `.exe` SHA-256 digests hardcoded in [`src/bootstrap-manager.ts`](src/bootstrap-manager.ts). All 4 optional community model packs also enforce hardcoded SHA-256 digests fail-closed. Every ZIP archive is pre-scanned via its Central Directory before invoking `tar.exe` (rejecting `..` traversal, absolute paths, drive letters/colons, ZIP64, and Unix symlinks) and checked symlink-free after extraction.
-2. **Read-Only Local Orca View State Access**: The Windows shell locally reads `%APPDATA%\orca\orca-profile-index.json` and `profiles/<id>/active-view.json` (read-only, mtime-cached) solely to detect whether Orca is on the workspace view (`activeView === "terminal"`) so the overlay auto-hides on Settings/Plugins/Skills pages. Nothing is modified or transmitted; this can migrate to an official Host API once exposed.
-3. **Windows Low-Level Mouse Hook (`WH_MOUSE_LL`)**: Installed only while the overlay is visible ([`shell/src/mouse_hook.rs`](shell/src/mouse_hook.rs)) to support non-activating `Ctrl + Wheel` zooming over the character and outside-click dismissal of the context menu. No input events are logged, stored, or transmitted; the hook thread exits cleanly via `WM_QUIT` on shutdown.
-4. **External Data Folder & Full Cleanup on Uninstall**: Downloaded binaries, optional models, and UI/pin preferences live outside the plugin install folder at `%APPDATA%\orca\plugin-data\live2d-pet\`. To remove all downloaded data after uninstalling the plugin:
-   ```powershell
-   Remove-Item -Recurse -Force "$env:APPDATA\orca\plugin-data\live2d-pet"
-   ```
+### Security Guarantees
+- **HTTPS-Only + Hardcoded SHA-256 (Fail-Closed)** for all community model packs (and optional Windows overlay shell). Optional `downloadMirror` prefixes must also use `https://`.
+- **Pure-Node Safe ZIP Extractor** (`src/zip-safe.ts`): Rejects ZIP64, encryption, unsupported compression, `..` traversal, absolute paths, drive letters/colons, Unix symlinks, and decompression bombs; verifies CRC-32 and uncompressed sizes; scans symlink-free post-extraction.
+- **Model Asset RPC Sandbox** (`src/model-asset-server.ts`): Restricts reads to authorized slots and allowlisted Live2D extensions, rejecting traversal, percent-encoded escapes, symlinks, and unauthorized `custom` access.
 
----
-
-## Repository Layout · 目录结构
-
-- `orca-plugin.json`: Orca Manifest v2 plugin definition (with `icon` & `cover` preview fields)
-- `assets/`: Static raster preview images (`icon.png` `256×256`, `cover.jpg` `1600×1000`)
-- `src/`: TypeScript `trusted-worker` controller, workspace/session registries, and pinned HTTPS bootstrap manager
-- `web/`: WebView2 Live2D stage, Cubism 5.3 R5 web runtime, proximity gaze bridge, motion director, and minimal menu
-- `shell/`: Rust (`tao` + `wry` + `windows-rs`) transparent always-on-top overlay shell source
-- `.github/workflows/release-runtime.yml`: Builds and publishes the shell-only archive + `.sha256` on explicit `shell-v*` tags
+### Local Development
+```sh
+git clone https://github.com/TianJingyu/orca-live2d-pet-mac.git
+cd orca-live2d-pet-mac
+npm install
+orca plugin types .
+npx tsc --noEmit
+rm -rf node_modules  # orca plugin inspect / dev load rejects symlinks in node_modules/.bin
+orca plugin test .
+orca plugin validate .
+orca plugin check .
+orca plugin inspect .
+```
 
 ## Credits & Licenses · 致谢与开源许可
 
-- **Upstream**: Dialogue personas, Cubism 5.3 Web rendering integration, model catalog, and preview media originate from [MurasameCyan/ccgui-plugin-live2d-pets](https://github.com/MurasameCyan/ccgui-plugin-live2d-pets).
-- **Plugin & Shell Source**: [MIT License](LICENSE).
-- **Third-Party Runtimes & Models**: See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and `web/vendor/*.LICENSE*` for Live2D Cubism Core/Framework, PixiJS, and model asset licensing terms.
+- **Upstream Orca Plugin**: [`HorizonZoot/orca-live2d-pet`](https://github.com/HorizonZoot/orca-live2d-pet) (MIT License)
+- **Original Live2D Companion & Assets**: [`MurasameCyan/ccgui-plugin-live2d-pets`](https://github.com/MurasameCyan/ccgui-plugin-live2d-pets) (MIT License)
+- **Plugin, Panel & Shell Source**: [MIT License](LICENSE)
+- **Third-Party Runtimes & Models**: See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and `web/vendor/*.LICENSE*`.
