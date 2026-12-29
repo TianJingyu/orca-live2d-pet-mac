@@ -1700,44 +1700,65 @@
     }
   }
 
-  const SVG_NS = "http://www.w3.org/2000/svg";
-
-  function svgEl(doc, tag, attrs = {}) {
-    const el = doc.createElementNS(SVG_NS, tag);
-    for (const [k, v] of Object.entries(attrs)) {
-      el.setAttribute(k, String(v));
-    }
-    return el;
-  }
+  const WORK_FRAME_IDS = ["eat-1", "eat-2", "code-1", "code-2"];
+  const WORK_CODE_PARTICLES = [
+    { text: "<>", color: "rgba(56, 189, 248, 0.92)", xRatio: 0.24, baseYRatio: 0.44 },
+    { text: "{}", color: "rgba(129, 140, 248, 0.90)", xRatio: 0.34, baseYRatio: 0.38 },
+    { text: "⚡", color: "rgba(251, 191, 36, 0.92)", xRatio: 0.16, baseYRatio: 0.50 },
+  ];
 
   /**
-   * Drives the ds-h-v3 ("大肥鱼") exclusive `working` animation:
-   * urgent alternating cycle of hugging a towering heaped rice bowl ("冒尖的大米饭"),
-   * shoveling spoonfuls into her wide-open mouth with stray rice grains stuck on her
-   * mouth corner, then setting the bowl down on the left desk to urgently hammer the
-   * glowing laptop keyboard on the right while staring at the screen.
+   * Drives the ds-h-v3 ("大肥鱼") exclusive `working` animation using a 4-frame
+   * transparent hand-drawn sprite sheet (MIT-licensed `keleus/deepseek-pet` art,
+   * drop-in replaceable via `./assets/dafeiyu-work/{eat-1,eat-2,code-1,code-2}.webp`):
+   *   - Eating phase: lifts towering rice bowl (`eat-1`) & stuffs rice with stray
+   *     rice grains at mouth corner (`eat-2`), with gentle steam wisps.
+   *   - Coding phase: rapidly alternates 2-frame typing hands (`code-1` <-> `code-2`)
+   *     behind the laptop desk with floating subtle code particles.
+   * Smoothly cross-fades the standing Live2D canvas to 0 opacity while active so
+   * there are never duplicate bodies or extra hands, and supports 1x1 alpha hit-testing.
    */
   class DafeiyuWorkingController {
-    constructor(stage, propsSvgEl, opts = {}) {
+    constructor(stage, workCanvasEl, opts = {}) {
       this.stage = stage;
-      this.svgEl = propsSvgEl || null;
+      this.canvasEl = workCanvasEl || null;
+      this.ctx =
+        this.canvasEl && typeof this.canvasEl.getContext === "function"
+          ? this.canvasEl.getContext("2d")
+          : null;
+      this.assetBaseUrl = opts.assetBaseUrl || "./assets/dafeiyu-work";
       this.getModelId = opts.getModelId || (() => "");
       this.getState = opts.getState || (() => "idle");
       this.isVisible = opts.isVisible || (() => true);
       this.isDragging = opts.isDragging || (() => false);
       this.isSuppressed = opts.isSuppressed || (() => false);
       this.now = opts.now || (() => performance.now());
-      this.fadeInMs = typeof opts.fadeInMs === "number" ? opts.fadeInMs : 220;
-      this.fadeOutMs = typeof opts.fadeOutMs === "number" ? opts.fadeOutMs : 180;
-      this.cycleMs = typeof opts.cycleMs === "number" ? opts.cycleMs : 4000;
+      this.fadeInMs = typeof opts.fadeInMs === "number" ? opts.fadeInMs : 240;
+      this.fadeOutMs = typeof opts.fadeOutMs === "number" ? opts.fadeOutMs : 220;
+      this.cycleMs = typeof opts.cycleMs === "number" ? opts.cycleMs : 5400;
 
       this.mounted = false;
       this.active = false;
       this.blend = 0;
       this.phase = "";
+      this.currentFrameId = "";
       this.startAt = 0;
       this.lastTickAt = 0;
-      this.parts = null;
+      this.lastSpriteBounds = null;
+      this.frames = {};
+      this.framesLoaded = false;
+    }
+
+    preloadFrames() {
+      if (this.framesLoaded) return;
+      this.framesLoaded = true;
+      if (typeof Image !== "function") return;
+      for (const id of WORK_FRAME_IDS) {
+        const img = new Image();
+        img.decoding = "async";
+        img.src = `${this.assetBaseUrl}/${id}.webp`;
+        this.frames[id] = img;
+      }
     }
 
     shouldBeActive() {
@@ -1755,297 +1776,183 @@
       return Boolean(this.active || this.blend > 0.005);
     }
 
+    getSpriteScreenBounds() {
+      return this.lastSpriteBounds;
+    }
+
     getStatus() {
       return {
         active: this.active,
         phase: this.active ? this.phase : "",
+        frame: this.active ? this.currentFrameId : "",
         propsMounted: this.mounted,
         blend: +this.blend.toFixed(2),
       };
     }
 
-    mountProps() {
-      if (this.mounted || !this.svgEl) return;
-      const doc = this.svgEl.ownerDocument || (typeof document !== "undefined" ? document : null);
-      if (!doc || typeof doc.createElementNS !== "function") return;
-      this.svgEl.textContent = "";
-
-      const defs = svgEl(doc, "defs");
-      const bowlGrad = svgEl(doc, "linearGradient", { id: "dfy-bowl-grad", x1: "0", y1: "0", x2: "0", y2: "1" });
-      bowlGrad.appendChild(svgEl(doc, "stop", { offset: "0%", "stop-color": "#2b5299" }));
-      bowlGrad.appendChild(svgEl(doc, "stop", { offset: "100%", "stop-color": "#102142" }));
-      defs.appendChild(bowlGrad);
-
-      const riceGrad = svgEl(doc, "linearGradient", { id: "dfy-rice-grad", x1: "0", y1: "0", x2: "0", y2: "1" });
-      riceGrad.appendChild(svgEl(doc, "stop", { offset: "0%", "stop-color": "#ffffff" }));
-      riceGrad.appendChild(svgEl(doc, "stop", { offset: "72%", "stop-color": "#f8fafc" }));
-      riceGrad.appendChild(svgEl(doc, "stop", { offset: "100%", "stop-color": "#dbeafe" }));
-      defs.appendChild(riceGrad);
-
-      const screenGrad = svgEl(doc, "linearGradient", { id: "dfy-screen-grad", x1: "0", y1: "0", x2: "1", y2: "1" });
-      screenGrad.appendChild(svgEl(doc, "stop", { offset: "0%", "stop-color": "#0d1f3c" }));
-      screenGrad.appendChild(svgEl(doc, "stop", { offset: "100%", "stop-color": "#1d4178" }));
-      defs.appendChild(screenGrad);
-
-      const haloGrad = svgEl(doc, "radialGradient", { id: "dfy-halo-grad", cx: "50%", cy: "50%", r: "50%" });
-      haloGrad.appendChild(svgEl(doc, "stop", { offset: "0%", "stop-color": "#38bdf8", "stop-opacity": "0.58" }));
-      haloGrad.appendChild(svgEl(doc, "stop", { offset: "100%", "stop-color": "#38bdf8", "stop-opacity": "0" }));
-      defs.appendChild(haloGrad);
-      this.svgEl.appendChild(defs);
-
-      // 1) Right-side prop: Glowing Mini Laptop + Urgent Typing Sparks
-      const lapG = svgEl(doc, "g", { id: "prop-laptop" });
-      lapG.appendChild(svgEl(doc, "ellipse", { cx: 45, cy: 36, rx: 38, ry: 26, fill: "url(#dfy-halo-grad)" }));
-      lapG.appendChild(svgEl(doc, "ellipse", { cx: 46, cy: 66, rx: 36, ry: 5.2, fill: "rgba(9,16,34,0.34)" }));
-      lapG.appendChild(
-        svgEl(doc, "rect", {
-          x: 15, y: 15, width: 60, height: 39, rx: 6,
-          fill: "#172554", stroke: "#93c5fd", "stroke-width": 1.6,
-        })
-      );
-      const screenGlow = svgEl(doc, "rect", {
-        x: 19, y: 19, width: 52, height: 31, rx: 3.5,
-        fill: "url(#dfy-screen-grad)", stroke: "#38bdf8", "stroke-width": 1.0,
-      });
-      lapG.appendChild(screenGlow);
-      const line1 = svgEl(doc, "rect", { x: 23, y: 24, width: 24, height: 3.3, rx: 1.6, fill: "#38bdf8" });
-      const line2 = svgEl(doc, "rect", { x: 27, y: 30, width: 32, height: 3.3, rx: 1.6, fill: "#a5b4fc" });
-      const line3 = svgEl(doc, "rect", { x: 27, y: 36, width: 20, height: 3.3, rx: 1.6, fill: "#6ee7b7" });
-      const line4 = svgEl(doc, "rect", { x: 23, y: 42, width: 28, height: 3.3, rx: 1.6, fill: "#fde68a" });
-      const cursor = svgEl(doc, "rect", { x: 49, y: 35.5, width: 2.3, height: 4.8, rx: 0.6, fill: "#ffffff" });
-      lapG.appendChild(line1);
-      lapG.appendChild(line2);
-      lapG.appendChild(line3);
-      lapG.appendChild(line4);
-      lapG.appendChild(cursor);
-      // Base keyboard
-      lapG.appendChild(
-        svgEl(doc, "path", {
-          d: "M13 54 L77 54 L86 65 L4 65 Z",
-          fill: "#1e3a6e", stroke: "#fef3c7", "stroke-width": 1.5, "stroke-linejoin": "round",
-        })
-      );
-      const keyPulse = svgEl(doc, "path", {
-        d: "M17 58 L73 58 M14 61.5 L76 61.5",
-        stroke: "#7dd3fc", "stroke-width": 1.9, "stroke-dasharray": "4 4", "stroke-linecap": "round", opacity: 0.85,
-      });
-      lapG.appendChild(keyPulse);
-      // Urgent keyboard hammering sparks & motion lines (`彡`)
-      const typingSparks = svgEl(doc, "g", { id: "prop-typing-sparks", opacity: 0 });
-      typingSparks.appendChild(svgEl(doc, "line", { x1: 6, y1: 50, x2: 14, y2: 53, stroke: "#f59e0b", "stroke-width": 2.0, "stroke-linecap": "round" }));
-      typingSparks.appendChild(svgEl(doc, "line", { x1: 3, y1: 56, x2: 11, y2: 57, stroke: "#38bdf8", "stroke-width": 1.9, "stroke-linecap": "round" }));
-      typingSparks.appendChild(svgEl(doc, "line", { x1: 84, y1: 51, x2: 76, y2: 54, stroke: "#f59e0b", "stroke-width": 2.0, "stroke-linecap": "round" }));
-      typingSparks.appendChild(svgEl(doc, "line", { x1: 87, y1: 57, x2: 79, y2: 58, stroke: "#38bdf8", "stroke-width": 1.9, "stroke-linecap": "round" }));
-      const tapDot1 = svgEl(doc, "circle", { cx: 30, cy: 52, r: 2.2, fill: "#fde047" });
-      const tapDot2 = svgEl(doc, "circle", { cx: 58, cy: 51, r: 2.0, fill: "#38bdf8" });
-      typingSparks.appendChild(tapDot1);
-      typingSparks.appendChild(tapDot2);
-      lapG.appendChild(typingSparks);
-      // Floating code particles (jewel-tone for crisp visibility on light & dark backgrounds)
-      const p1 = svgEl(doc, "text", {
-        x: 18, y: 10, fill: "#0284c7", "font-size": 12.5, "font-weight": 800,
-        "font-family": "ui-monospace, SFMono-Regular, Menlo, monospace",
-      });
-      p1.textContent = "<>";
-      const p2 = svgEl(doc, "text", {
-        x: 52, y: 8, fill: "#6366f1", "font-size": 12.5, "font-weight": 800,
-        "font-family": "ui-monospace, SFMono-Regular, Menlo, monospace",
-      });
-      p2.textContent = "{}";
-      const p3 = svgEl(doc, "text", {
-        x: 38, y: 5, fill: "#f59e0b", "font-size": 13, "font-weight": 700,
-      });
-      p3.textContent = "⚡";
-      lapG.appendChild(p1);
-      lapG.appendChild(p2);
-      lapG.appendChild(p3);
-      this.svgEl.appendChild(lapG);
-
-      // 2) Left/hugged prop: Towering Heaped Anime Rice Bowl ("冒尖的大米饭")
-      const bowlG = svgEl(doc, "g", { id: "prop-rice-bowl" });
-      const bowlShadow = svgEl(doc, "ellipse", { cx: 40, cy: 86, rx: 28, ry: 5.2, fill: "rgba(9,16,34,0.34)" });
-      bowlG.appendChild(bowlShadow);
-      // Lively sky-blue steam curls rising from the towering rice peak
-      const steam1 = svgEl(doc, "path", {
-        d: "M24 28 C19 20, 27 14, 22 6",
-        fill: "none", stroke: "#7dd3fc", "stroke-width": 2.4, "stroke-linecap": "round", opacity: 0.85,
-      });
-      const steam2 = svgEl(doc, "path", {
-        d: "M40 19 C35 11, 44 6, 39 0",
-        fill: "none", stroke: "#38bdf8", "stroke-width": 2.7, "stroke-linecap": "round", opacity: 0.92,
-      });
-      const steam3 = svgEl(doc, "path", {
-        d: "M56 28 C51 20, 59 14, 54 6",
-        fill: "none", stroke: "#7dd3fc", "stroke-width": 2.4, "stroke-linecap": "round", opacity: 0.82,
-      });
-      bowlG.appendChild(steam1);
-      bowlG.appendChild(steam2);
-      bowlG.appendChild(steam3);
-      // Towering fluffy heaped white rice mountain rising high above rim (rounded plump dome + soft peak!)
-      bowlG.appendChild(
-        svgEl(doc, "path", {
-          d: "M9 57 C6 39, 13 24, 29 20 C34 18, 37 14, 40 13 C43 14, 46 18, 51 20 C67 24, 74 39, 71 57 Z",
-          fill: "url(#dfy-rice-grad)", stroke: "#475569", "stroke-width": 1.75, "stroke-linejoin": "round",
-        })
-      );
-      // Soft scalloped rice puffs & delicate grain curves (appetizing steamed white rice texture!)
-      const riceCurves = [
-        "M22 33 Q26 29 30 33",
-        "M36 25 Q40 21 44 25",
-        "M49 32 Q53 28 57 32",
-        "M19 45 Q23 41 27 45",
-        "M33 41 Q38 37 42 41",
-        "M47 45 Q52 41 56 45",
-        "M28 51 Q32 48 36 51",
-        "M44 51 Q48 48 52 51",
-      ];
-      for (const d of riceCurves) {
-        bowlG.appendChild(
-          svgEl(doc, "path", {
-            d, fill: "none", stroke: "#cbd5e1", "stroke-width": 1.4, "stroke-linecap": "round",
-          })
-        );
+    selectFrame(elapsed) {
+      const cyclePos = Math.max(0, elapsed) % this.cycleMs;
+      const eatEndMs = this.cycleMs * 0.48;
+      if (cyclePos < eatEndMs) {
+        this.phase = "eating";
+        if (cyclePos < 680) return "eat-1";
+        if (cyclePos < 1520) return "eat-2";
+        if (cyclePos < 1960) return "eat-1";
+        return "eat-2";
       }
-      // Subtle top gloss highlights
-      bowlG.appendChild(svgEl(doc, "ellipse", { cx: 34, cy: 22, rx: 4.5, ry: 2.0, fill: "#ffffff", opacity: 0.9, transform: "rotate(-20 34 22)" }));
-      bowlG.appendChild(svgEl(doc, "ellipse", { cx: 26, cy: 36, rx: 3.8, ry: 1.7, fill: "#eff6ff", transform: "rotate(-12 26 36)" }));
-      bowlG.appendChild(svgEl(doc, "ellipse", { cx: 52, cy: 37, rx: 3.8, ry: 1.7, fill: "#eff6ff", transform: "rotate(12 52 37)" }));
-      // Foot ring & deep navy ceramic bowl body with cream/gold rim + whale crest
-      bowlG.appendChild(svgEl(doc, "path", { d: "M27 81 L53 81 L50 87 L30 87 Z", fill: "#13264d", stroke: "#93c5fd", "stroke-width": 0.9 }));
-      bowlG.appendChild(
-        svgEl(doc, "path", {
-          d: "M7 56 C7 74, 21 82, 40 82 C59 82, 73 74, 73 56 Z",
-          fill: "url(#dfy-bowl-grad)", stroke: "#fef3c7", "stroke-width": 1.8,
-        })
-      );
-      bowlG.appendChild(svgEl(doc, "ellipse", { cx: 40, cy: 56, rx: 33, ry: 5.0, fill: "none", stroke: "#fde68a", "stroke-width": 1.7 }));
-      bowlG.appendChild(svgEl(doc, "ellipse", { cx: 39, cy: 69, rx: 7.8, ry: 4.8, fill: "#7dd3fc" }));
-      bowlG.appendChild(svgEl(doc, "path", { d: "M45 68 L52 64 L50 71 Z", fill: "#7dd3fc" }));
-      bowlG.appendChild(svgEl(doc, "circle", { cx: 35.5, cy: 68, r: 1.05, fill: "#0f172a" }));
-      // Cute white-ruffled hands gripping the bowl sides (visible while hugging!)
-      const hugHands = svgEl(doc, "g", { id: "prop-hug-hands", opacity: 0 });
-      hugHands.appendChild(svgEl(doc, "ellipse", { cx: 9, cy: 66, rx: 6.2, ry: 5.2, fill: "#ffe8dc", stroke: "#b0897c", "stroke-width": 1.2 }));
-      hugHands.appendChild(svgEl(doc, "ellipse", { cx: 71, cy: 66, rx: 6.2, ry: 5.2, fill: "#ffe8dc", stroke: "#b0897c", "stroke-width": 1.2 }));
-      hugHands.appendChild(svgEl(doc, "rect", { x: 1, y: 69, width: 10, height: 6.5, rx: 3, fill: "#1e3a6e", stroke: "#fef3c7", "stroke-width": 1.1, transform: "rotate(-18 6 72)" }));
-      hugHands.appendChild(svgEl(doc, "rect", { x: 69, y: 69, width: 10, height: 6.5, rx: 3, fill: "#1e3a6e", stroke: "#fef3c7", "stroke-width": 1.1, transform: "rotate(18 74 72)" }));
-      bowlG.appendChild(hugHands);
-      // Eating sparkle near bowl/mouth
-      const riceSpark = svgEl(doc, "text", {
-        x: 68, y: 24, fill: "#f59e0b", "font-size": 13, "font-weight": 700, opacity: 0,
-      });
-      riceSpark.textContent = "✦";
-      bowlG.appendChild(riceSpark);
-      this.svgEl.appendChild(bowlG);
-
-      // 3) Active Feeding Spoon (travels straight from towering rice peak UP to wide-open mouth!)
-      const spoonG = svgEl(doc, "g", { id: "prop-feeding-spoon" });
-      spoonG.appendChild(
-        svgEl(doc, "line", { x1: -2, y1: 2, x2: -28, y2: 26, stroke: "#475569", "stroke-width": 4.4, "stroke-linecap": "round" })
-      );
-      spoonG.appendChild(
-        svgEl(doc, "line", { x1: -2, y1: 2, x2: -28, y2: 26, stroke: "#f1f5f9", "stroke-width": 2.4, "stroke-linecap": "round" })
-      );
-      // Tiny navy ribbon bow on spoon handle echoing her signature spoon
-      spoonG.appendChild(svgEl(doc, "path", { d: "M-16 15 L-22 11 L-20 18 Z M-16 15 L-11 19 L-14 12 Z", fill: "#1e3a6e", stroke: "#93c5fd", "stroke-width": 0.7 }));
-      spoonG.appendChild(svgEl(doc, "circle", { cx: -16, cy: 15, r: 1.5, fill: "#7dd3fc" }));
-      // Spoon head
-      spoonG.appendChild(
-        svgEl(doc, "ellipse", {
-          cx: 0, cy: 0, rx: 8.6, ry: 5.4,
-          fill: "#f8fafc", stroke: "#475569", "stroke-width": 1.4,
-          transform: "rotate(-26 0 0)",
-        })
-      );
-      // Toggleable plump white rice clump on spoon!
-      const spoonRice = svgEl(doc, "g", { id: "prop-spoon-rice", opacity: 0 });
-      spoonRice.appendChild(
-        svgEl(doc, "path", {
-          d: "M-7.5 -1 C-6.5 -9, -1 -12, 2 -11 C6 -10, 8.5 -6, 7.5 -1 Z",
-          fill: "#ffffff", stroke: "#475569", "stroke-width": 1.4,
-        })
-      );
-      spoonRice.appendChild(svgEl(doc, "ellipse", { cx: -2, cy: -5.5, rx: 2.8, ry: 1.3, fill: "#e2e8f0", transform: "rotate(-18 -2 -5.5)" }));
-      spoonRice.appendChild(svgEl(doc, "ellipse", { cx: 3, cy: -4.5, rx: 2.4, ry: 1.2, fill: "#dbeafe", transform: "rotate(14 3 -4.5)" }));
-      spoonG.appendChild(spoonRice);
-      this.svgEl.appendChild(spoonG);
-
-      // 4) Cute stray white rice grains clinging to her lower-right mouth corner!
-      const mouthRiceG = svgEl(doc, "g", { id: "prop-mouth-rice", opacity: 0 });
-      mouthRiceG.appendChild(
-        svgEl(doc, "ellipse", {
-          cx: 9.5, cy: 5.5, rx: 3.1, ry: 1.7,
-          fill: "#ffffff", stroke: "#475569", "stroke-width": 1.1,
-          transform: "rotate(-26 9.5 5.5)",
-        })
-      );
-      mouthRiceG.appendChild(
-        svgEl(doc, "ellipse", {
-          cx: 13.8, cy: 8.8, rx: 2.6, ry: 1.45,
-          fill: "#ffffff", stroke: "#475569", "stroke-width": 1.0,
-          transform: "rotate(28 13.8 8.8)",
-        })
-      );
-      mouthRiceG.appendChild(
-        svgEl(doc, "ellipse", {
-          cx: 9.2, cy: 10.6, rx: 1.9, ry: 1.15,
-          fill: "#f8fafc", stroke: "#475569", "stroke-width": 0.9,
-          transform: "rotate(12 9.2 10.6)",
-        })
-      );
-      const munchSpark = svgEl(doc, "text", {
-        x: 19, y: -4, fill: "#f59e0b", "font-size": 12, "font-weight": 700, opacity: 0,
-      });
-      munchSpark.textContent = "✦";
-      mouthRiceG.appendChild(munchSpark);
-      this.svgEl.appendChild(mouthRiceG);
-
-      this.parts = {
-        bowlG,
-        bowlShadow,
-        hugHands,
-        steam: [steam1, steam2, steam3],
-        riceSpark,
-        spoonG,
-        spoonRice,
-        mouthRiceG,
-        munchSpark,
-        lapG,
-        screenGlow,
-        lines: [line1, line2, line3, line4],
-        cursor,
-        keyPulse,
-        typingSparks,
-        tapDot1,
-        tapDot2,
-        particles: [p1, p2, p3],
-      };
-      this.mounted = true;
+      this.phase = "coding";
+      const codeMs = cyclePos - eatEndMs;
+      return Math.floor(codeMs / 155) % 2 === 0 ? "code-1" : "code-2";
     }
 
-    unmountProps() {
-      if (this.svgEl) {
-        this.svgEl.textContent = "";
-        if (this.svgEl.style) {
-          this.svgEl.style.opacity = "0";
-          this.svgEl.style.display = "none";
-        }
+    setLive2dCanvasOpacity(opacityStr) {
+      const c = this.stage?.canvas;
+      if (c && c.style) {
+        c.style.opacity = opacityStr;
       }
-      this.parts = null;
-      this.mounted = false;
     }
 
-    clearOverlays() {
-      this.stage?.setWorkingParamOverlay?.(null);
-      this.stage?.setStageOverlayTransform?.("working", null);
+    probePixelAlphaAt(vx, vy) {
+      if (this.blend <= 0.25 || !this.canvasEl || !this.ctx) return null;
+      if (typeof this.canvasEl.getBoundingClientRect !== "function") return null;
+      const rect = this.canvasEl.getBoundingClientRect();
+      if (!(rect.width > 0 && rect.height > 0)) return null;
+      const bw = Number(this.canvasEl.width) || 0;
+      const bh = Number(this.canvasEl.height) || 0;
+      if (!(bw > 0 && bh > 0)) return null;
+      const px = Math.floor(((vx - rect.left) / rect.width) * bw);
+      const py = Math.floor(((vy - rect.top) / rect.height) * bh);
+      if (px < 0 || py < 0 || px >= bw || py >= bh) {
+        return { hit: false, alpha: 0 };
+      }
+      try {
+        const data = this.ctx.getImageData(px, py, 1, 1).data;
+        const alpha = data ? Number(data[3]) || 0 : 0;
+        return { hit: alpha > 16, alpha };
+      } catch {
+        return null;
+      }
+    }
+
+    clearCanvas() {
+      if (this.ctx && this.canvasEl) {
+        try {
+          this.ctx.setTransform?.(1, 0, 0, 1, 0, 0);
+          this.ctx.clearRect(0, 0, this.canvasEl.width || 0, this.canvasEl.height || 0);
+        } catch {}
+      }
     }
 
     forceClear() {
       this.active = false;
+      this.mounted = false;
       this.blend = 0;
       this.phase = "";
+      this.currentFrameId = "";
       this.lastTickAt = 0;
-      this.clearOverlays();
-      this.unmountProps();
+      this.lastSpriteBounds = null;
+      this.setLive2dCanvasOpacity("1");
+      this.clearCanvas();
+      if (this.canvasEl && this.canvasEl.style) {
+        this.canvasEl.style.opacity = "0";
+        this.canvasEl.style.display = "none";
+      }
+      this.stage?.setWorkingParamOverlay?.(null);
+      this.stage?.setStageOverlayTransform?.("working", null);
+    }
+
+    renderFrame(elapsed) {
+      const vp = this.stage?.getCssSize?.() || { width: 420, height: 580 };
+      const cssW = Math.max(120, Math.round(vp.width));
+      const cssH = Math.max(160, Math.round(vp.height));
+      const drawSize = Math.round(Math.min(cssW * 0.88, cssH * 0.54));
+      const left = Math.round((cssW - drawSize) * 0.5);
+      const bottom = cssH - 10;
+      const top = bottom - drawSize;
+      this.lastSpriteBounds = { left, top, width: drawSize, height: drawSize, bottom };
+
+      if (!this.canvasEl) return;
+      if (this.canvasEl.style) {
+        this.canvasEl.style.display = "block";
+        this.canvasEl.style.opacity = this.blend.toFixed(3);
+      }
+      if (!this.ctx) return;
+
+      const dpr = Math.max(1, Math.min(2, Number(window.devicePixelRatio) || 1));
+      const targetW = Math.round(cssW * dpr);
+      const targetH = Math.round(cssH * dpr);
+      if (this.canvasEl.width !== targetW || this.canvasEl.height !== targetH) {
+        this.canvasEl.width = targetW;
+        this.canvasEl.height = targetH;
+      }
+
+      const ctx = this.ctx;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, cssW, cssH);
+
+      const img = this.frames[this.currentFrameId];
+      const isReady = Boolean(img && img.complete && img.naturalWidth > 0);
+      const cx = left + drawSize * 0.5;
+      const cy = bottom - drawSize * 0.04;
+
+      if (isReady) {
+        let sx = 1;
+        let sy = 1;
+        let rot = 0;
+        let dy = 0;
+        if (this.phase === "eating") {
+          const bounce = Math.sin(elapsed * 0.011);
+          sx = 1 + 0.014 * bounce;
+          sy = 1 - 0.014 * bounce;
+          rot = 0.019 * Math.sin(elapsed * 0.0055);
+          dy = -1.6 * Math.abs(Math.sin(elapsed * 0.008));
+        } else {
+          const tap = Math.abs(Math.sin(elapsed * 0.022));
+          dy = -1.5 * tap;
+          sx = 1 + 0.006 * tap;
+          sy = 1 - 0.006 * tap;
+        }
+        ctx.save();
+        ctx.translate(cx, cy + dy);
+        ctx.rotate(rot);
+        ctx.scale(sx, sy);
+        ctx.drawImage(img, -drawSize * 0.5, -drawSize * 0.96, drawSize, drawSize);
+        ctx.restore();
+      }
+
+      if (this.phase === "eating") {
+        ctx.save();
+        ctx.lineCap = "round";
+        for (let i = 0; i < 3; i++) {
+          const p = (elapsed / 1200 + i * 0.33) % 1;
+          const alpha = Math.sin(p * Math.PI) * 0.42;
+          const x = left + drawSize * (0.28 + i * 0.07) + Math.sin(p * TAU + i) * 3.5;
+          const y = top + drawSize * 0.28 - p * 22;
+          ctx.strokeStyle = `rgba(186, 230, 253, ${alpha.toFixed(2)})`;
+          ctx.lineWidth = 2.0;
+          ctx.beginPath();
+          ctx.moveTo(x, y + 9);
+          ctx.quadraticCurveTo(x - 3.5, y + 4.5, x, y);
+          ctx.stroke();
+        }
+        ctx.restore();
+      } else {
+        ctx.save();
+        ctx.font = `700 ${Math.max(10, Math.round(drawSize * 0.048))}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        for (let i = 0; i < WORK_CODE_PARTICLES.length; i++) {
+          const pt = WORK_CODE_PARTICLES[i];
+          const p = (elapsed / 980 + i * 0.34) % 1;
+          const alpha = Math.sin(p * Math.PI) * 0.72;
+          const x = left + drawSize * pt.xRatio + Math.sin(p * TAU + i) * 4;
+          const y = top + drawSize * pt.baseYRatio - p * 26;
+          ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+          ctx.fillStyle = pt.color;
+          ctx.fillText(pt.text, x, y);
+        }
+        ctx.restore();
+      }
     }
 
     tick() {
@@ -2064,8 +1971,9 @@
       if (wantActive) {
         if (!this.active) {
           this.active = true;
+          this.mounted = true;
           this.startAt = tNow;
-          this.mountProps();
+          this.preloadFrames();
         }
         this.blend = Math.min(1, this.blend + dt / Math.max(1, this.fadeInMs));
       } else {
@@ -2080,340 +1988,11 @@
       }
 
       const elapsed = Math.max(0, tNow - this.startAt);
-      const u = (elapsed % this.cycleMs) / this.cycleMs;
-      const isEating = u < 0.52;
-      this.phase = isEating ? "eating" : "coding";
-      const b = this.blend;
-
-      let hugT = 0;
-      let bitePhase = 0; // 0 = scoop, 1 = feed to open mouth, 2 = rapid chew
-      let spoonToMouth = 0;
-      let spoonHasRice = 0;
-      let munchBurst = 0;
-      let params;
-      let tr;
-
-      if (isEating) {
-        if (u < 0.09) {
-          // Snappy lift: hug the towering rice bowl up to chest!
-          hugT = easeOutCubic(u / 0.09);
-          params = {
-            angleZ: -2.2 * hugT * b,
-            bodyZ: -1.4 * hugT * b,
-            v3HeadTilt: 1.8 * hugT * b,
-            v3BodyTilt: 0.75 * hugT * b,
-            eyeBallX: -0.45 * hugT * b,
-            eyeBallY: -0.25 * hugT * b,
-            browLY: 0.35 * hugT * b,
-            browRY: 0.35 * hugT * b,
-            cheek: 0.85 * b,
-            mouthOpenY: 0.28 * hugT * b,
-            mouthForm: 0.4 * b,
-            armL: 0.14 * hugT * b,
-            armR: 0.22 * hugT * b,
-            earPoseL: 0.5 * hugT * b,
-            earPoseR: 0.5 * hugT * b,
-            tailSwing: 0.9 * Math.sin(elapsed * 0.012) * b,
-          };
-          tr = {
-            offsetX: -5 * hugT * b,
-            offsetY: -3.5 * hugT * b,
-            rotation: -0.02 * hugT * b,
-            scaleMult: 1,
-          };
-        } else if (u < 0.45) {
-          // 2 urgent rapid bites: scoop -> wide-open mouth feed -> fast happy chew!
-          hugT = 1;
-          const eatU = (u - 0.09) / 0.36;
-          const biteP = (eatU * 2) % 1;
-          if (biteP < 0.28) {
-            bitePhase = 0;
-            const k = easeInOutCubic(biteP / 0.28);
-            spoonToMouth = 0;
-            spoonHasRice = k > 0.25 ? 1 : 0;
-            params = {
-              angleZ: -2.6 * b,
-              bodyZ: -1.6 * b,
-              v3HeadTilt: 2.0 * b,
-              v3BodyTilt: 0.85 * b,
-              eyeBallX: -0.42 * b,
-              eyeBallY: -0.28 * b,
-              eyeLOpen: 0.95,
-              eyeROpen: 0.95,
-              browLY: 0.45 * b,
-              browRY: 0.45 * b,
-              cheek: 0.95 * b,
-              mouthOpenY: (0.28 + 0.32 * k) * b,
-              mouthForm: 0.45 * b,
-              armL: 0.18 * b,
-              armR: 0.28 * b,
-              earPoseL: 0.55 * b,
-              earPoseR: 0.55 * b,
-              tailSwing: 1.2 * Math.sin(elapsed * 0.015) * b,
-            };
-            tr = { offsetX: -5.5 * b, offsetY: -3 * b, rotation: -0.022 * b, scaleMult: 1 };
-          } else if (biteP < 0.60) {
-            // Wide-open mouth ("啊呜!") as spoon races UP directly to mouth!
-            bitePhase = 1;
-            const k = easeOutCubic((biteP - 0.28) / 0.32);
-            spoonToMouth = k;
-            spoonHasRice = k < 0.88 ? 1 : 0;
-            const openAmt = 0.62 + 0.38 * Math.sin(Math.PI * 0.5 * k);
-            munchBurst = k > 0.78 ? 1 : 0;
-            params = {
-              angleZ: -1.8 * b,
-              bodyZ: -1.2 * b,
-              v3HeadTilt: (2.8 + 0.9 * k) * b,
-              v3BodyTilt: 0.65 * b,
-              eyeBallX: -0.28 * b,
-              eyeBallY: -0.18 * b,
-              eyeLOpen: Math.max(0.75, 1 - 0.18 * k * b),
-              eyeROpen: Math.max(0.75, 1 - 0.18 * k * b),
-              browLY: 0.6 * b,
-              browRY: 0.6 * b,
-              cheek: 1.0 * b,
-              mouthOpenY: openAmt * b,
-              mouthForm: 0.52 * b,
-              armL: 0.16 * b,
-              armR: (0.28 + 0.18 * k) * b,
-              earPoseL: 0.75 * b,
-              earPoseR: 0.75 * b,
-              tailSwing: 1.3 * Math.sin(elapsed * 0.018) * b,
-              celebrate: 0.25 * b,
-            };
-            tr = { offsetX: -4.2 * b, offsetY: -4.8 * k * b, rotation: -0.018 * b, scaleMult: 1 };
-          } else {
-            // Fast happy chew with curved squinted eyes!
-            bitePhase = 2;
-            const k = (biteP - 0.60) / 0.40;
-            spoonToMouth = 1 - easeInOutCubic(k);
-            spoonHasRice = 0;
-            const chomp = Math.abs(Math.sin(k * Math.PI * 2.5));
-            munchBurst = 1 - k * 0.6;
-            params = {
-              angleZ: (-2.2 + 0.9 * Math.sin(k * TAU * 2)) * b,
-              bodyZ: -1.4 * b,
-              v3HeadTilt: (2.2 + 1.1 * chomp) * b,
-              v3BodyTilt: 0.8 * b,
-              eyeBallX: -0.2 * b,
-              eyeBallY: -0.1 * b,
-              eyeLOpen: Math.max(0.16, 1 - 0.8 * b),
-              eyeROpen: Math.max(0.16, 1 - 0.8 * b),
-              eyeLSmile: b,
-              eyeRSmile: b,
-              browLY: 0.5 * b,
-              browRY: 0.5 * b,
-              cheek: 1.0 * b,
-              mouthOpenY: (0.14 + 0.52 * chomp) * b,
-              mouthForm: (0.65 - 0.3 * chomp) * b,
-              armL: 0.14 * b,
-              armR: 0.2 * b,
-              earPoseL: 0.65 * b,
-              earPoseR: 0.65 * b,
-              tailSwing: 1.35 * Math.sin(elapsed * 0.02) * b,
-              celebrate: 0.35 * b,
-            };
-            tr = {
-              offsetX: (-5.0 + 2.2 * Math.sin(k * TAU * 2)) * b,
-              offsetY: -3.8 * chomp * b,
-              rotation: (-0.02 + 0.012 * Math.sin(k * TAU * 2)) * b,
-              scaleMult: 1,
-            };
-          }
-        } else {
-          // Snappy set-down: put the rice bowl back on the left desk & turn right!
-          const putK = easeInOutCubic((u - 0.45) / 0.07);
-          hugT = 1 - putK;
-          spoonToMouth = 0;
-          spoonHasRice = 0;
-          params = {
-            angleZ: (-2.2 + 5.0 * putK) * b,
-            bodyZ: (-1.4 + 4.2 * putK) * b,
-            v3HeadTilt: (2.0 - 4.4 * putK) * b,
-            v3BodyTilt: (0.75 - 2.0 * putK) * b,
-            eyeBallX: (-0.3 + 0.9 * putK) * b,
-            eyeBallY: -0.2 * b,
-            eyeLOpen: Math.min(1, 0.35 + 0.65 * putK),
-            eyeROpen: Math.min(1, 0.35 + 0.65 * putK),
-            cheek: 0.9 * b,
-            mouthOpenY: (0.28 * (1 - putK) + 0.08 * putK) * b,
-            mouthForm: 0.35 * b,
-            armL: 0.12 * b,
-            armR: 0.14 * b,
-            tailSwing: 1.0 * Math.sin(elapsed * 0.015) * b,
-          };
-          tr = {
-            offsetX: (-5 + 12 * putK) * b,
-            offsetY: -2 * (1 - putK) * b,
-            rotation: (-0.02 + 0.045 * putK) * b,
-            scaleMult: 1,
-          };
-        }
-      } else {
-        // Urgent coding burst: bowl sits on left desk; lean right, stare at screen & hammer keyboard!
-        hugT = 0;
-        const codeU = (u - 0.52) / 0.48;
-        const backPrep = codeU > 0.90 ? easeInOutCubic((codeU - 0.90) / 0.10) : 0;
-        const lean = 1 - backPrep;
-        const hammer = Math.sin(codeU * TAU * 8);
-        const bob = Math.abs(Math.sin(codeU * TAU * 4));
-        params = {
-          angleZ: (3.6 * lean - 1.5 * backPrep) * b,
-          bodyZ: (3.2 * lean - 1.0 * backPrep) * b,
-          v3HeadTilt: (-3.2 - 0.9 * bob) * lean * b + 1.2 * backPrep * b,
-          v3BodyTilt: (-1.5 * lean + 0.5 * backPrep) * b,
-          eyeBallX: (0.7 * lean - 0.25 * backPrep) * b,
-          eyeBallY: -0.2 * b,
-          eyeLOpen: 1.0,
-          eyeROpen: 1.0,
-          browLY: 0.3 * b,
-          browRY: 0.3 * b,
-          cheek: 0.72 * b,
-          mouthOpenY: (0.08 + 0.14 * bob) * b,
-          mouthForm: 0.3 * b,
-          armL: 0.32 * hammer * lean * b,
-          armR: -0.32 * hammer * lean * b,
-          wristL: 0.38 * hammer * lean * b,
-          wristR: -0.38 * hammer * lean * b,
-          earPoseL: 0.32 * hammer * b,
-          earPoseR: -0.32 * hammer * b,
-          tailSwing: 1.05 * Math.sin(elapsed * 0.016) * b,
-          jumpY: 0.26 * bob * lean * b,
-        };
-        tr = {
-          offsetX: (8.5 * lean - 3 * backPrep) * b,
-          offsetY: -4.2 * bob * lean * b,
-          rotation: (0.03 * lean - 0.012 * backPrep) * b,
-          scaleMult: 1,
-        };
-      }
-
-      this.stage?.setWorkingParamOverlay?.(params);
-      this.stage?.setStageOverlayTransform?.("working", tr);
-
-      // Update all 4 crisp SVG foreground props
-      if (this.svgEl && this.parts) {
-        if (this.svgEl.style) {
-          this.svgEl.style.display = "block";
-          this.svgEl.style.opacity = b.toFixed(3);
-        }
-        const art = this.stage?.getArtScreenBounds?.() || {
-          left: 155, top: 430, width: 219, height: 253, bottom: 683,
-        };
-        const vp = this.stage?.getCssSize?.() || { width: 525, height: 725 };
-        const propScale = Math.max(0.82, Math.min(1.65, art.height / 245));
-        const bowlW = 80 * propScale;
-        const lapW = 90 * propScale;
-
-        // Left desk resting coordinates vs hugged chest coordinates
-        const deskBowlX = Math.max(8, art.left - bowlW * 0.56);
-        const deskBowlY = Math.min(
-          vp.height - 90 * propScale,
-          Math.max(art.top + art.height * 0.58, art.bottom - 88 * propScale)
-        );
-        const hugBowlX = art.left + art.width * 0.08;
-        const hugBowlY = art.top + art.height * 0.49;
-
-        const bowlX = deskBowlX + (hugBowlX - deskBowlX) * hugT;
-        const bowlY = deskBowlY + (hugBowlY - deskBowlY) * hugT;
-        const bowlTilt = -9 * hugT;
-
-        this.parts.bowlG.setAttribute(
-          "transform",
-          `translate(${bowlX.toFixed(1)}, ${bowlY.toFixed(1)}) scale(${propScale.toFixed(3)}) rotate(${bowlTilt.toFixed(1)} 40 62)`
-        );
-        this.parts.bowlShadow.setAttribute("opacity", (1 - 0.72 * hugT).toFixed(2));
-        this.parts.hugHands.setAttribute("opacity", clamp01((hugT - 0.25) / 0.55).toFixed(2));
-
-        // Rice steam curls from the towering peak
-        const steamBoost = isEating ? 0.96 : 0.62;
-        this.parts.steam.forEach((s, idx) => {
-          const sp = ((elapsed / 1050) + idx * 0.33) % 1;
-          s.setAttribute(
-            "transform",
-            `translate(${(Math.sin(sp * TAU) * 2.8).toFixed(1)}, ${(-sp * 11).toFixed(1)})`
-          );
-          s.setAttribute("opacity", (Math.sin(sp * Math.PI) * steamBoost).toFixed(2));
-        });
-        this.parts.riceSpark.setAttribute("opacity", (isEating && munchBurst > 0.2 ? munchBurst : 0).toFixed(2));
-
-        // Active feeding spoon: scoops from towering rice peak -> races UP to wide-open mouth!
-        const mouth = this.stage?.getMouthScreenPos?.() || {
-          x: art.left + art.width * 0.485 + (tr.offsetX || 0),
-          y: art.top + art.height * 0.48 + (tr.offsetY || 0),
-        };
-        const scoopX = bowlX + 43 * propScale;
-        const scoopY = bowlY + 26 * propScale;
-        const feedX = mouth.x - 10 * propScale;
-        const feedY = mouth.y + 8 * propScale;
-        const dockedX = deskBowlX + 58 * propScale;
-        const dockedY = deskBowlY + 33 * propScale;
-
-        let spX;
-        let spY;
-        let spRot;
-        if (isEating && hugT > 0.45) {
-          const arcY = -Math.sin(Math.PI * spoonToMouth) * 10 * propScale;
-          spX = scoopX + (feedX - scoopX) * spoonToMouth;
-          spY = scoopY + (feedY - scoopY) * spoonToMouth + arcY;
-          spRot = -18 + 20 * spoonToMouth;
-        } else {
-          spX = dockedX + (scoopX - dockedX) * hugT;
-          spY = dockedY + (scoopY - dockedY) * hugT;
-          spRot = 168 - 186 * hugT;
-        }
-        this.parts.spoonG.setAttribute(
-          "transform",
-          `translate(${spX.toFixed(1)}, ${spY.toFixed(1)}) scale(${propScale.toFixed(3)}) rotate(${spRot.toFixed(1)})`
-        );
-        this.parts.spoonRice.setAttribute("opacity", spoonHasRice ? "1" : "0");
-
-        // Cute rice grains stuck on mouth corner (appear after bite 1 & stay through coding!)
-        const showMouthRice = elapsed >= this.cycleMs * 0.16;
-        this.parts.mouthRiceG.setAttribute(
-          "transform",
-          `translate(${mouth.x.toFixed(1)}, ${mouth.y.toFixed(1)}) scale(${propScale.toFixed(3)})`
-        );
-        this.parts.mouthRiceG.setAttribute("opacity", showMouthRice ? "1" : "0");
-        this.parts.munchSpark.setAttribute("opacity", (isEating && bitePhase === 2 ? munchBurst : 0).toFixed(2));
-
-        // Right-side glowing mini laptop
-        const isCoding = !isEating;
-        const lapX = Math.min(vp.width - lapW - 8, art.left + art.width - lapW * 0.42);
-        const lapY = Math.min(
-          vp.height - 72 * propScale,
-          Math.max(art.top + art.height * 0.56, art.bottom - 72 * propScale)
-        );
-        const lapBounce = isCoding ? -3.2 * Math.abs(Math.sin(elapsed * 0.022)) : 0;
-        this.parts.lapG.setAttribute(
-          "transform",
-          `translate(${lapX.toFixed(1)}, ${(lapY + lapBounce).toFixed(1)}) scale(${propScale.toFixed(3)})`
-        );
-
-        const lineSpeed = isCoding ? 0.022 : 0.005;
-        const baseWidths = [24, 32, 20, 28];
-        this.parts.lines.forEach((ln, idx) => {
-          const w = baseWidths[idx] * (0.5 + 0.5 * (0.5 + 0.5 * Math.sin(elapsed * lineSpeed + idx * 1.4)));
-          ln.setAttribute("width", w.toFixed(1));
-        });
-        this.parts.cursor.setAttribute("opacity", Math.floor(elapsed / (isCoding ? 150 : 320)) % 2 === 0 ? "1" : "0.2");
-        this.parts.keyPulse.setAttribute("opacity", isCoding ? (0.65 + 0.35 * Math.abs(Math.sin(elapsed * 0.04))).toFixed(2) : "0.22");
-        this.parts.screenGlow.setAttribute("stroke", isCoding ? "#38bdf8" : "#60a5fa");
-        this.parts.typingSparks.setAttribute("opacity", isCoding ? (0.55 + 0.45 * Math.abs(Math.sin(elapsed * 0.05))).toFixed(2) : "0");
-        const flashA = Math.sin(elapsed * 0.055) > 0;
-        this.parts.tapDot1.setAttribute("opacity", flashA ? "1" : "0.2");
-        this.parts.tapDot2.setAttribute("opacity", flashA ? "0.2" : "1");
-
-        this.parts.particles.forEach((pt, idx) => {
-          const cycle = isCoding ? 760 : 1850;
-          const pp = ((elapsed / cycle) + idx * 0.34) % 1;
-          const dy = -pp * (isCoding ? 30 : 14);
-          const dx = Math.sin(pp * TAU + idx) * 4.5;
-          const op = Math.sin(pp * Math.PI) * (isCoding ? 1.0 : 0.3);
-          pt.setAttribute("transform", `translate(${dx.toFixed(1)}, ${dy.toFixed(1)})`);
-          pt.setAttribute("opacity", op.toFixed(2));
-        });
-      }
+      this.currentFrameId = this.selectFrame(elapsed);
+      this.setLive2dCanvasOpacity((1 - this.blend).toFixed(3));
+      this.stage?.setWorkingParamOverlay?.(null);
+      this.stage?.setStageOverlayTransform?.("working", null);
+      this.renderFrame(elapsed);
     }
   }
 

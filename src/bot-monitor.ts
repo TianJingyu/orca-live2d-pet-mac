@@ -57,6 +57,43 @@ interface RawBotWorkItem {
   startedAt?: number
 }
 
+export interface RawBotNeedsYouItem {
+  uid?: string
+  number?: number
+  title?: string
+  status?: string
+  chat?: { id?: string; kind?: string; title?: string } | null
+  question?:
+    | string
+    | {
+        eventId?: string
+        asked?: { at?: number } | null
+        text?: string
+        gist?: string
+        decisions?: Array<{
+          question?: string
+          replies?: Array<{ label?: string; recommended?: boolean }>
+        }>
+      }
+    | null
+  doneMeans?: string
+  lastEventId?: string
+  snoozedUntil?: number | string | null
+  lastActivityAt?: number
+  updatedAt?: number
+  closedAt?: number | string | null
+}
+
+export interface NeedsYouSummary {
+  count: number
+  key: string
+  title: string
+  question: string
+  prompt: string
+  updatedAt: number
+  chatId: string
+}
+
 export interface BotRefreshOptions {
   workspacePermissionIds?: ReadonlySet<string>
   pinnedBotName?: string
@@ -75,6 +112,154 @@ const ACTIVE_BOT_WORKER_STATES: ReadonlySet<string> = new Set([
   'waiting',
   'blocked'
 ])
+
+function parseTimestampMs(val: unknown): number {
+  if (typeof val === 'number' && Number.isFinite(val)) return val
+  if (typeof val === 'string' && val.trim()) {
+    const asNum = Number(val)
+    if (Number.isFinite(asNum)) return asNum
+    const parsed = Date.parse(val)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return 0
+}
+
+function getNeedsYouItemTimestamp(item: RawBotNeedsYouItem): number {
+  const askedAt =
+    item.question && typeof item.question === 'object'
+      ? parseTimestampMs(item.question.asked?.at)
+      : 0
+  return Math.max(
+    parseTimestampMs(item.updatedAt),
+    parseTimestampMs(item.lastActivityAt),
+    askedAt
+  )
+}
+
+function extractNeedsYouQuestionText(item: RawBotNeedsYouItem): string {
+  const q = item.question
+  if (typeof q === 'string') {
+    return cleanBotReplyForBubble(q, 1350)
+  }
+  if (q && typeof q === 'object') {
+    const fromText = cleanBotReplyForBubble(q.text, 1350)
+    if (fromText) return fromText
+
+    if (Array.isArray(q.decisions) && q.decisions.length > 0) {
+      const parts: string[] = []
+      for (const decision of q.decisions) {
+        if (!decision || typeof decision !== 'object') continue
+        if (typeof decision.question === 'string' && decision.question.trim()) {
+          parts.push(decision.question.trim())
+        }
+        if (Array.isArray(decision.replies)) {
+          for (const reply of decision.replies) {
+            if (!reply || typeof reply !== 'object') continue
+            const label = typeof reply.label === 'string' ? reply.label.trim() : ''
+            if (!label) continue
+            parts.push(`• ${label}${reply.recommended ? '（推荐）' : ''}`)
+          }
+        }
+      }
+      const fromDecisions = cleanBotReplyForBubble(parts.join('\n'), 1350)
+      if (fromDecisions) return fromDecisions
+    }
+
+    const fromGist = cleanBotReplyForBubble(q.gist, 1350)
+    if (fromGist) return fromGist
+  }
+  return cleanBotReplyForBubble(item.doneMeans, 1350)
+}
+
+/**
+ * Filters out closed, non-needs-you, and currently snoozed items, then builds a
+ * human-readable summary for the newest active confirmation request (never exposing
+ * raw item UIDs or hashes in user-visible text).
+ */
+export function summarizeNeedsYouItems(
+  items: RawBotNeedsYouItem[] | null | undefined,
+  now = Date.now()
+): NeedsYouSummary {
+  const empty: NeedsYouSummary = {
+    count: 0,
+    key: '',
+    title: '',
+    question: '',
+    prompt: '',
+    updatedAt: 0,
+    chatId: ''
+  }
+  if (!Array.isArray(items) || items.length === 0) return empty
+
+  const active = items.filter((item) => {
+    if (!item || typeof item !== 'object') return false
+    if (item.closedAt != null && item.closedAt !== '') return false
+    if (typeof item.status === 'string' && item.status.trim()) {
+      if (!/^needs[_-]you$/i.test(item.status.trim())) return false
+    }
+    const snoozeMs = parseTimestampMs(item.snoozedUntil)
+    if (snoozeMs > now) return false
+    return true
+  })
+
+  if (active.length === 0) return empty
+
+  active.sort((a, b) => {
+    const dt = getNeedsYouItemTimestamp(b) - getNeedsYouItemTimestamp(a)
+    if (dt !== 0) return dt
+    const na = typeof a.number === 'number' && Number.isFinite(a.number) ? a.number : 0
+    const nb = typeof b.number === 'number' && Number.isFinite(b.number) ? b.number : 0
+    return nb - na
+  })
+
+  const latest = active[0]
+  const latestTs = getNeedsYouItemTimestamp(latest)
+  const itemIdPart =
+    (typeof latest.uid === 'string' ? latest.uid.trim() : '') ||
+    (typeof latest.number === 'number' && Number.isFinite(latest.number)
+      ? `num-${latest.number}`
+      : 'item')
+  const qEventId =
+    latest.question && typeof latest.question === 'object' && typeof latest.question.eventId === 'string'
+      ? latest.question.eventId.trim()
+      : ''
+  const lastEventId = typeof latest.lastEventId === 'string' ? latest.lastEventId.trim() : ''
+  const eventPart = lastEventId || qEventId || String(latestTs)
+  const key = `${itemIdPart}:${eventPart}`
+
+  const cleanTitle = cleanBotReplyForBubble(latest.title, 140).replace(/\n+/g, ' ').trim()
+  const title =
+    typeof latest.number === 'number' && Number.isFinite(latest.number)
+      ? `【#${latest.number}】${cleanTitle || '待确认事项'}`
+      : cleanTitle || '待确认事项'
+
+  const question = extractNeedsYouQuestionText(latest)
+  const countTag = active.length > 1 ? `（共 ${active.length} 项待确认）` : ''
+  const heading = `${title}${countTag}`
+  const combined =
+    question && question !== title
+      ? `${heading}\n\n${question}`
+      : `${heading}\n\n请前往 Orca 查看并做出选择。`
+  const prompt =
+    combined.length > DEFAULT_MAX_REPLY_CHARS
+      ? `${combined.slice(0, DEFAULT_MAX_REPLY_CHARS - 1).trimEnd()}…`
+      : combined
+
+  const chatId =
+    latest.chat && typeof latest.chat === 'object' && typeof latest.chat.id === 'string'
+      ? latest.chat.id.trim()
+      : ''
+
+  return {
+    count: active.length,
+    key,
+    title,
+    question,
+    prompt,
+    updatedAt: latestTs || now,
+    chatId
+  }
+}
 
 export function countActiveBotWorkers(items: RawBotWorkItem[] | null | undefined): number {
   if (!Array.isArray(items) || items.length === 0) return 0
@@ -248,9 +433,10 @@ function mapPolledBotState(
 
 /**
  * Discovers local Orca Bots via documented `orca bot list --json`, `orca agent list --json`,
- * `orca bot chats --bot <name> --json`, and `orca bot work list --bot <name> --json` CLI commands.
- * Anchors the followed Bot to its authoritative `home: true` chat, tracks running sub-workers as
- * the distinct `working` state (`waiting > error > thinking > working > done > idle`), filters
+ * `orca bot chats --bot <name> --json`, `orca bot work list --bot <name> --json`, and
+ * `orca bot item list --bot <name> --status needs-you --json` CLI commands.
+ * Anchors the followed Bot to its authoritative `home: true` chat, tracks active `needs-you`
+ * items and running sub-workers (`waiting > error > thinking > working > done > idle`), filters
  * silent control tokens, suppresses historical replies on startup/reload, and emits unread bubbles once.
  */
 export class BotMonitor {
@@ -264,6 +450,7 @@ export class BotMonitor {
   private initializedBots = new Set<string>()
   private unreadReplyByBot = new Map<string, { message: BotBubbleMessage; expiresAt: number }>()
   private workerDoneUntilByBot = new Map<string, number>()
+  private needsYouMetaByBot = new Map<string, { prompt: string; updatedAt: number; chatId: string }>()
 
   constructor(
     options: {
@@ -343,7 +530,7 @@ export class BotMonitor {
         }
       }
 
-      const [botRes, agentRes, chatsRes, workRes] = await Promise.all([
+      const [botRes, agentRes, chatsRes, workRes, needsYouRes] = await Promise.all([
         this.fetchJson<{ ok?: boolean; result?: { bots?: RawBotRow[] } }>(['bot', 'list', '--json']),
         this.fetchJson<{ ok?: boolean; result?: { agents?: RawAgentRow[] } }>(['agent', 'list', '--json']),
         pinnedBotName
@@ -364,6 +551,18 @@ export class BotMonitor {
               pinnedBotName,
               '--json'
             ])
+          : Promise.resolve(null),
+        pinnedBotName
+          ? this.fetchJson<{ ok?: boolean; result?: { items?: RawBotNeedsYouItem[] } }>([
+              'bot',
+              'item',
+              'list',
+              '--bot',
+              pinnedBotName,
+              '--status',
+              'needs-you',
+              '--json'
+            ])
           : Promise.resolve(null)
       ])
 
@@ -382,6 +581,12 @@ export class BotMonitor {
       )
       const pinnedActiveWorkers = hasPinnedWorkSnapshot
         ? countActiveBotWorkers(workRes!.result!.items!)
+        : null
+      const hasPinnedNeedsYouSnapshot = Boolean(
+        pinnedBotName && Array.isArray(needsYouRes?.result?.items)
+      )
+      const pinnedNeedsYou = hasPinnedNeedsYouSnapshot
+        ? summarizeNeedsYouItems(needsYouRes!.result!.items!, currentNow)
         : null
 
       const prevByName = new Map(this.bots.map((b) => [b.name, b]))
@@ -419,7 +624,41 @@ export class BotMonitor {
           }
         }
 
+        const prevNeedsYouMeta = this.needsYouMetaByBot.get(name)
+        let needsYouCount = 0
+        let needsYouTitle = ''
+        let needsYouQuestion = ''
+        let needsYouKey = ''
+        let needsYouPrompt = ''
+        if (isPinned) {
+          if (pinnedNeedsYou) {
+            needsYouCount = pinnedNeedsYou.count
+            needsYouTitle = pinnedNeedsYou.title
+            needsYouQuestion = pinnedNeedsYou.question
+            needsYouKey = pinnedNeedsYou.key
+            needsYouPrompt = pinnedNeedsYou.prompt
+            if (needsYouCount > 0) {
+              this.needsYouMetaByBot.set(name, {
+                prompt: pinnedNeedsYou.prompt,
+                updatedAt: pinnedNeedsYou.updatedAt,
+                chatId: pinnedNeedsYou.chatId
+              })
+            } else {
+              this.needsYouMetaByBot.delete(name)
+            }
+          } else if (prev) {
+            needsYouCount = prev.needsYouCount
+            needsYouTitle = prev.needsYouTitle
+            needsYouQuestion = prev.needsYouQuestion
+            needsYouKey = prev.needsYouKey
+            needsYouPrompt = prevNeedsYouMeta?.prompt || prev.confirmationPrompt
+          }
+        } else {
+          this.needsYouMetaByBot.delete(name)
+        }
+
         const needsConfirmation =
+          needsYouCount > 0 ||
           homeMappedState === 'waiting' ||
           Boolean(worktreeId && workspacePermissionIds?.has(worktreeId))
         if (needsConfirmation) {
@@ -506,9 +745,12 @@ export class BotMonitor {
           prev?.updatedAt ?? 0
         )
 
-        const confirmationPrompt = needsConfirmation
-          ? `「${name}」正在等待你的确认，点击气泡前往 Orca 处理 →`
-          : ''
+        const confirmationPrompt =
+          needsYouCount > 0
+            ? needsYouPrompt
+            : needsConfirmation
+              ? `「${name}」正在等待你的确认，点击气泡前往 Orca 处理 →`
+              : ''
 
         next.push({
           id: row.id || prev?.id || name,
@@ -522,6 +764,10 @@ export class BotMonitor {
           activeWorkerCount,
           needsConfirmation,
           confirmationPrompt,
+          needsYouCount,
+          needsYouTitle,
+          needsYouQuestion,
+          needsYouKey,
           lastReply,
           lastReplyAt,
           updatedAt
@@ -551,17 +797,25 @@ export class BotMonitor {
 
   getUnreadBubbleMessage(bot: BotInfo): BotBubbleMessage | null {
     if (bot.needsConfirmation) {
+      const meta = this.needsYouMetaByBot.get(bot.name)
+      const confirmId = bot.needsYouKey
+        ? `confirm:${bot.name}:${bot.needsYouKey}`
+        : `confirm:${bot.name}:${bot.updatedAt || bot.lastReplyAt || 0}`
+      const text =
+        bot.confirmationPrompt ||
+        `「${bot.name}」正在等待你的确认，点击气泡前往 Orca 处理 →`
       return {
-        id: `confirm:${bot.name}:${bot.updatedAt || bot.lastReplyAt || 0}`,
+        id: confirmId,
         kind: 'confirm',
         botName: bot.name,
-        text:
-          bot.confirmationPrompt ||
-          `「${bot.name}」正在等待你的确认，点击气泡前往 Orca 处理 →`,
+        text,
         fullText: bot.confirmationPrompt || bot.lastReply || '',
-        timestamp: bot.updatedAt || this.now(),
+        timestamp:
+          bot.needsYouCount > 0
+            ? meta?.updatedAt || bot.updatedAt || this.now()
+            : bot.updatedAt || this.now(),
         workspaceId: bot.workspaceId,
-        sessionId: bot.sessionId,
+        sessionId: (bot.needsYouCount > 0 && meta?.chatId) || bot.sessionId,
         requiresAttention: true
       }
     }
@@ -580,8 +834,11 @@ export class BotMonitor {
 
   static buildBubbleMessage(bot: BotInfo): BotBubbleMessage | null {
     if (bot.needsConfirmation) {
+      const confirmId = bot.needsYouKey
+        ? `confirm:${bot.name}:${bot.needsYouKey}`
+        : `confirm:${bot.name}:${bot.updatedAt || bot.lastReplyAt || 0}`
       return {
-        id: `confirm:${bot.name}:${bot.updatedAt || bot.lastReplyAt || 0}`,
+        id: confirmId,
         kind: 'confirm',
         botName: bot.name,
         text:

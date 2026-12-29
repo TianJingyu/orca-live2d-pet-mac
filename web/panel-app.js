@@ -41,7 +41,7 @@
     constructor() {
       this.orca = window.orca;
       this.canvas = document.getElementById("stage");
-      this.propsSvgEl = document.getElementById("props-stage");
+      this.workCanvasEl = document.getElementById("work-stage");
       this.stageWrap = document.getElementById("stage-wrap");
       this.bubbleEl = document.getElementById("bubble");
       this.bubbleBodyEl = null;
@@ -149,6 +149,10 @@
       this.targetMode = "workspace";
       this.pinnedBotName = "";
       this.activeWorkerCount = 0;
+      this.needsYouCount = 0;
+      this.activeConfirmMsg = null;
+      this.dismissedConfirmKey = "";
+      this.confirmMinimized = false;
       this.activeBotMsg = null;
       this.bubbleKind = "";
       this.lastTargetKey = "";
@@ -186,7 +190,7 @@
         : null;
 
       this.dafeiyuWorking = DafeiyuWorkingController
-        ? new DafeiyuWorkingController(this.stage, this.propsSvgEl, {
+        ? new DafeiyuWorkingController(this.stage, this.workCanvasEl, {
             getModelId: () => this.currentModelId,
             getState: () => this.lastState || "idle",
             isVisible: () => this.isActive && !this.isDesktopFloatingMode(),
@@ -207,8 +211,54 @@
       );
     }
 
+    showConfirmStatusPill(msg) {
+      if (!msg) return;
+      this.clearBubbleTimers();
+      this.bubbleLyric = false;
+      this.bubbleHovered = false;
+      this.activeBotMsg = msg;
+      this.activeConfirmMsg = msg;
+      this.bubbleBodyEl = null;
+      this.bubbleKind = "confirm-pill";
+      this.bubbleEl.textContent = "";
+      const dot = document.createElement("span");
+      dot.className = "b-dot";
+      this.bubbleEl.appendChild(dot);
+      const label = document.createElement("span");
+      const botLabel = msg.botName || this.pinnedBotName || "Bot";
+      const countSuffix = this.needsYouCount > 1 ? ` (${this.needsYouCount})` : "";
+      label.textContent = `${botLabel} · 需要你确认${countSuffix}…`;
+      this.bubbleEl.appendChild(label);
+      this.bubbleEl.classList.remove("lyric", "bot-reply", "bot-confirm", "bot-status", "working", "has-overflow");
+      this.bubbleEl.classList.add("visible", "bot-confirm-pill");
+    }
+
+    minimizeConfirmBubble() {
+      if (!this.activeConfirmMsg && this.activeBotMsg?.kind === "confirm") {
+        this.activeConfirmMsg = this.activeBotMsg;
+      }
+      if (!this.activeConfirmMsg) {
+        this.hideBubble();
+        return;
+      }
+      this.dismissedConfirmKey = this.activeConfirmMsg.id;
+      this.confirmMinimized = true;
+      this.showConfirmStatusPill(this.activeConfirmMsg);
+    }
+
+    expandConfirmBubble() {
+      if (!this.activeConfirmMsg) return false;
+      this.confirmMinimized = false;
+      this.showBotBubble(this.activeConfirmMsg, 0);
+      return true;
+    }
+
     showBotStatusPill(state) {
-      if (this.activeBotMsg?.kind === "confirm" || this.activeBotMsg?.kind === "reply") {
+      if (
+        this.activeBotMsg?.kind === "confirm" ||
+        this.bubbleKind === "confirm-pill" ||
+        this.activeBotMsg?.kind === "reply"
+      ) {
         return;
       }
       const botLabel = this.pinnedBotName ? this.pinnedBotName : "Bot";
@@ -230,7 +280,7 @@
       this.bubbleBodyEl = null;
       this.bubbleKind = "status";
       this.bubbleEl.textContent = text;
-      this.bubbleEl.classList.remove("lyric", "bot-reply", "bot-confirm", "has-overflow");
+      this.bubbleEl.classList.remove("lyric", "bot-reply", "bot-confirm", "bot-confirm-pill", "has-overflow");
       this.bubbleEl.classList.toggle("working", state === "working");
       this.bubbleEl.classList.add("visible", "bot-status");
       if (this.bubbleTimer) {
@@ -269,13 +319,17 @@
       this.bubbleHovered = false;
       this.activeBotMsg = msg;
       this.bubbleKind = msg.kind === "confirm" ? "confirm" : "reply";
+      if (msg.kind === "confirm") {
+        this.activeConfirmMsg = msg;
+      }
       this.bubbleEl.textContent = "";
 
       const header = document.createElement("div");
       header.className = "b-header";
       const title = document.createElement("span");
+      const countSuffix = msg.kind === "confirm" && this.needsYouCount > 1 ? ` (${this.needsYouCount})` : "";
       title.textContent = msg.kind === "confirm"
-        ? `⚠ 需要确认 · ${msg.botName || "Bot"}`
+        ? `⚠ 需要确认 · ${msg.botName || "Bot"}${countSuffix}`
         : `💬 ${msg.botName || "Bot"} 回复`;
       header.appendChild(title);
       const closeBtn = document.createElement("button");
@@ -284,7 +338,8 @@
       closeBtn.textContent = "×";
       closeBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        this.hideBubble();
+        if (msg.kind === "confirm") this.minimizeConfirmBubble();
+        else this.hideBubble();
       });
       header.appendChild(closeBtn);
       this.bubbleEl.appendChild(header);
@@ -314,7 +369,7 @@
       this.bubbleEl.appendChild(bodyWrap);
       this.bubbleBodyEl = body;
 
-      this.bubbleEl.classList.remove("lyric", "bot-reply", "bot-confirm", "bot-status", "working");
+      this.bubbleEl.classList.remove("lyric", "bot-reply", "bot-confirm", "bot-confirm-pill", "bot-status", "working");
       this.bubbleEl.classList.add("visible", msg.kind === "confirm" ? "bot-confirm" : "bot-reply");
       setTimeout(() => this.updateBubbleOverflow(), 20);
 
@@ -374,7 +429,8 @@
           payload.target_mode === "bot" && payload.pinned_bot_name
             ? `🤖 ${payload.pinned_bot_name}`
             : payload.display_label || payload.workspace_name || "当前工作区";
-        this.dcMetaEl.textContent = `模式: ${modeLabel} · 跟随: ${targetText} · 模型: ${modelLabel} · 状态: ${payload.state || "idle"} · ${pidPart} (${visPart})`;
+        const needsYouSuffix = payload.needs_you_count > 0 ? ` · 待确认 (${payload.needs_you_count})` : "";
+        this.dcMetaEl.textContent = `模式: ${modeLabel} · 跟随: ${targetText} · 模型: ${modelLabel} · 状态: ${payload.state || "idle"}${needsYouSuffix} · ${pidPart} (${visPart})`;
 
         if (this.dcBotMsgEl) {
           const bm = payload.bot_message;
@@ -409,6 +465,7 @@
         "lyric",
         "bot-reply",
         "bot-confirm",
+        "bot-confirm-pill",
         "bot-status",
         "working",
         "has-overflow"
@@ -418,12 +475,12 @@
     showBubble(text, durationMs = 3200, { isLyric = false } = {}) {
       if (!text) return;
       if (this.isBotFollowMode()) return;
-      if (this.activeBotMsg?.kind === "confirm" && !isLyric) return;
+      if ((this.activeBotMsg?.kind === "confirm" || this.bubbleKind === "confirm-pill") && !isLyric) return;
       this.bubbleLyric = Boolean(isLyric);
       this.activeBotMsg = null;
       this.bubbleKind = isLyric ? "lyric" : "chatter";
       this.bubbleEl.textContent = text;
-      this.bubbleEl.classList.remove("bot-reply", "bot-confirm", "bot-status");
+      this.bubbleEl.classList.remove("bot-reply", "bot-confirm", "bot-confirm-pill", "bot-status");
       this.bubbleEl.classList.toggle("lyric", this.bubbleLyric);
       this.bubbleEl.classList.add("visible");
       if (this.bubbleTimer) {
@@ -944,6 +1001,10 @@
       if (typeof payload.active_worker_count === "number" && Number.isFinite(payload.active_worker_count)) {
         this.activeWorkerCount = Math.max(0, Math.round(payload.active_worker_count));
       }
+      const prevNeedsYouCount = this.needsYouCount;
+      if (typeof payload.needs_you_count === "number" && Number.isFinite(payload.needs_you_count)) {
+        this.needsYouCount = Math.max(0, Math.round(payload.needs_you_count));
+      }
       const switchedTargetMode =
         this.targetMode !== prevTargetMode || this.pinnedBotName !== prevBotName;
       if (switchedTargetMode && this.targetMode === "bot") {
@@ -951,6 +1012,9 @@
         this.director.clearScript();
         if (this.pinnedBotName !== prevBotName) {
           this.lastBotMsgId = "";
+          this.activeConfirmMsg = null;
+          this.confirmMinimized = false;
+          this.dismissedConfirmKey = "";
         }
         if (
           this.bubbleKind === "chatter" ||
@@ -1070,17 +1134,51 @@
       }
 
       const bm = payload.bot_message;
-      if (bm && bm.id && bm.id !== this.lastBotMsgId) {
-        this.lastBotMsgId = bm.id;
-        this.showBotBubble(bm, bm.kind === "confirm" ? 0 : REPLY_DEFAULT_TTL_MS);
-      } else if (!bm && this.activeBotMsg?.kind === "confirm") {
-        this.lastBotMsgId = "";
-        this.hideBubble();
-        if (
-          this.isBotFollowMode() &&
-          (state === "thinking" || state === "working" || state === "error")
-        ) {
-          this.showBotStatusPill(state);
+      if (bm && bm.kind === "confirm") {
+        const isNewConfirmKey = bm.id !== this.dismissedConfirmKey;
+        if (isNewConfirmKey) {
+          this.dismissedConfirmKey = "";
+          this.confirmMinimized = false;
+          const needsRebuild =
+            this.bubbleKind !== "confirm" ||
+            this.activeConfirmMsg?.id !== bm.id ||
+            this.activeConfirmMsg?.text !== bm.text ||
+            prevNeedsYouCount !== this.needsYouCount;
+          this.activeConfirmMsg = bm;
+          this.lastBotMsgId = bm.id;
+          if (needsRebuild) this.showBotBubble(bm, 0);
+        } else if (this.confirmMinimized) {
+          this.activeConfirmMsg = bm;
+          this.lastBotMsgId = bm.id;
+          if (this.bubbleKind !== "confirm-pill" || prevNeedsYouCount !== this.needsYouCount) {
+            this.showConfirmStatusPill(bm);
+          }
+        } else {
+          const needsRebuild =
+            this.bubbleKind !== "confirm" ||
+            this.activeConfirmMsg?.text !== bm.text ||
+            prevNeedsYouCount !== this.needsYouCount;
+          this.activeConfirmMsg = bm;
+          this.lastBotMsgId = bm.id;
+          if (needsRebuild) this.showBotBubble(bm, 0);
+        }
+      } else {
+        if (this.activeConfirmMsg || this.bubbleKind === "confirm" || this.bubbleKind === "confirm-pill") {
+          this.activeConfirmMsg = null;
+          this.confirmMinimized = false;
+          this.dismissedConfirmKey = "";
+          this.lastBotMsgId = "";
+          this.hideBubble();
+          if (
+            this.isBotFollowMode() &&
+            (state === "thinking" || state === "working" || state === "error")
+          ) {
+            this.showBotStatusPill(state);
+          }
+        }
+        if (bm && bm.id && bm.id !== this.lastBotMsgId) {
+          this.lastBotMsgId = bm.id;
+          this.showBotBubble(bm, REPLY_DEFAULT_TTL_MS);
         }
       }
       this.idleCute?.syncEligibility();
@@ -1149,6 +1247,12 @@
         if (this.activeBotMsg?.kind === "reply") {
           this.clearBubbleTimers();
           this.bubbleTimer = setTimeout(() => this.hideBubble(), BUBBLE_RESUME_DELAY_MS);
+        }
+      });
+      this.bubbleEl.addEventListener("click", (e) => {
+        if (this.bubbleKind === "confirm-pill") {
+          e.stopPropagation();
+          this.expandConfirmBubble();
         }
       });
 

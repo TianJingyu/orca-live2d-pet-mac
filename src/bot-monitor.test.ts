@@ -1,5 +1,10 @@
 import { assert, describe, test } from 'orca/testing'
-import { BotMonitor, cleanBotReplyForBubble, isSilentBotReply } from './bot-monitor'
+import {
+  BotMonitor,
+  cleanBotReplyForBubble,
+  isSilentBotReply,
+  summarizeNeedsYouItems
+} from './bot-monitor'
 
 describe('BotMonitor reply cleaning and live state tracking', () => {
   test('filters silent control tokens and strips markdown cleanly', () => {
@@ -339,6 +344,239 @@ describe('BotMonitor reply cleaning and live state tracking', () => {
     clock = 35_000
     const p5 = await monitor.refresh({ pinnedBotName: '小助手' })
     assert.equal(monitor.getUnreadBubbleMessage(p5[0]), null)
+  })
+
+  test('keeps pet persistently in waiting on active needs-you items, filters snoozed, and exits cleanly at 0', async () => {
+    const now = 1_700_000_000_000
+    const rawUid = '00000000-0000-4000-8000-000000000065'
+    const summary = summarizeNeedsYouItems(
+      [
+        {
+          uid: 'snoozed-uid-1',
+          number: 60,
+          title: '已延后事项',
+          status: 'needs_you',
+          snoozedUntil: now + 60_000,
+          updatedAt: now + 1000,
+          lastEventId: 'e100'
+        },
+        {
+          uid: 'closed-uid-2',
+          number: 61,
+          title: '已关闭事项',
+          status: 'needs_you',
+          closedAt: now - 1000,
+          updatedAt: now + 2000,
+          lastEventId: 'e101'
+        },
+        {
+          uid: 'older-expired-snooze',
+          number: 62,
+          title: '已到期事项',
+          status: 'needs_you',
+          snoozedUntil: now - 5000,
+          updatedAt: now - 20_000,
+          lastEventId: 'e200',
+          question: {
+            eventId: 'e199',
+            gist: '旧问题摘要'
+          }
+        },
+        {
+          uid: rawUid,
+          number: 65,
+          title: '确认 **发布策略**',
+          status: 'needs_you',
+          chat: { id: 'chat-item-65', kind: 'home' },
+          snoozedUntil: null,
+          updatedAt: now - 1000,
+          lastEventId: 'e760',
+          question: {
+            eventId: 'e759',
+            asked: { at: now - 1000 },
+            text: '第一段：请选择下一步处理方式。\n\n- 方案 A：继续\n- 方案 B：暂停',
+            decisions: [{ question: '是否继续？', replies: [{ label: '继续', recommended: true }] }]
+          }
+        }
+      ],
+      now
+    )
+
+    assert.equal(summary.count, 2)
+    assert.equal(summary.key, `${rawUid}:e760`)
+    assert.equal(summary.chatId, 'chat-item-65')
+    assert.equal(summary.title, '【#65】确认 发布策略')
+    assert.equal(summary.prompt.includes(rawUid), false)
+    assert.equal(summary.prompt.includes('e760'), false)
+    assert.ok(summary.prompt.includes('（共 2 项待确认）'))
+    assert.ok(summary.prompt.includes('• 方案 A：继续'))
+
+    // Fallback to decisions[] when question.text is empty
+    const decisionSummary = summarizeNeedsYouItems(
+      [
+        {
+          uid: 'u-dec',
+          number: 70,
+          title: '选择部署方式',
+          status: 'needs_you',
+          lastEventId: 'e800',
+          updatedAt: now,
+          question: {
+            eventId: 'e799',
+            decisions: [
+              {
+                question: '选择哪个选项？',
+                replies: [
+                  { label: '立刻发布', recommended: true },
+                  { label: '暂缓' }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      now
+    )
+    assert.equal(decisionSummary.count, 1)
+    assert.ok(decisionSummary.prompt.includes('选择哪个选项？'))
+    assert.ok(decisionSummary.prompt.includes('• 立刻发布（推荐）'))
+
+    // Live BotMonitor refresh test: waiting beats working/thinking/done/idle
+    let clock = now
+    let homeState = 'settled'
+    let workers = [{ id: 'w1', state: 'working' }]
+    let needsYouItems: unknown[] = [
+      {
+        uid: rawUid,
+        number: 65,
+        title: '确认下一步',
+        status: 'needs_you',
+        chat: { id: 'chat-65' },
+        snoozedUntil: null,
+        updatedAt: now,
+        lastEventId: 'e760',
+        question: { eventId: 'e759', text: '请确认是否继续？' }
+      }
+    ]
+    let failNeedsYouCli = false
+
+    const monitor = new BotMonitor({
+      now: () => clock,
+      runCli: async (args) => {
+        if (args[0] === 'bot' && args[1] === 'list') {
+          return JSON.stringify({
+            ok: true,
+            result: { bots: [{ id: 'b1', name: '小助手', agent: 'antigravity' }] }
+          })
+        }
+        if (args[0] === 'bot' && args[1] === 'chats') {
+          return JSON.stringify({
+            ok: true,
+            result: {
+              chats: [
+                {
+                  id: 'home-1',
+                  title: 'Home',
+                  home: true,
+                  closed: false,
+                  lastActivityAt: clock,
+                  lastSaid: null,
+                  lastTurn: { state: homeState, at: clock }
+                }
+              ]
+            }
+          })
+        }
+        if (args[0] === 'bot' && args[1] === 'work' && args[2] === 'list') {
+          return JSON.stringify({ ok: true, result: { items: workers } })
+        }
+        if (args[0] === 'bot' && args[1] === 'item' && args[2] === 'list') {
+          assert.equal(args[4], '小助手')
+          assert.equal(args[6], 'needs-you')
+          if (failNeedsYouCli) throw new Error('temporary cli failure')
+          return JSON.stringify({ ok: true, result: { items: needsYouItems } })
+        }
+        return JSON.stringify({
+          ok: true,
+          result: {
+            agents: [
+              {
+                orcaSessionId: 'home-1',
+                kind: 'chat',
+                state: homeState === 'settled' ? 'done' : homeState,
+                mainAgentState: homeState === 'settled' ? 'done' : homeState,
+                worktreeId: 'folder:ws-home',
+                workspace: '小助手',
+                updatedAt: clock
+              }
+            ]
+          }
+        })
+      }
+    })
+
+    // 1) Active needs-you beats running sub-worker (working)
+    let bots = await monitor.refresh({ pinnedBotName: '小助手' })
+    assert.equal(bots[0].state, 'waiting')
+    assert.equal(bots[0].needsConfirmation, true)
+    assert.equal(bots[0].needsYouCount, 1)
+    assert.equal(bots[0].activeWorkerCount, 1)
+    const msg1 = monitor.getUnreadBubbleMessage(bots[0])
+    assert.equal(msg1?.kind, 'confirm')
+    assert.equal(msg1?.id, `confirm:小助手:${rawUid}:e760`)
+    assert.equal(msg1?.sessionId, 'chat-65')
+    assert.equal(msg1?.text.includes(rawUid), false)
+
+    // 2) Active needs-you also beats thinking & stays stable across unchanged polls
+    clock += 2000
+    homeState = 'working'
+    bots = await monitor.refresh({ pinnedBotName: '小助手' })
+    assert.equal(bots[0].state, 'waiting')
+    assert.equal(monitor.getUnreadBubbleMessage(bots[0])?.id, msg1?.id)
+
+    // 3) Transient CLI error degrades gracefully without dropping waiting
+    clock += 2000
+    failNeedsYouCli = true
+    bots = await monitor.refresh({ pinnedBotName: '小助手' })
+    assert.equal(bots[0].state, 'waiting')
+    assert.equal(bots[0].needsYouCount, 1)
+    failNeedsYouCli = false
+
+    // 4) Updated lastEventId produces a new confirm ID
+    clock += 2000
+    homeState = 'settled'
+    needsYouItems = [
+      {
+        uid: rawUid,
+        number: 65,
+        title: '确认下一步',
+        status: 'needs_you',
+        snoozedUntil: null,
+        updatedAt: clock,
+        lastEventId: 'e765',
+        question: { eventId: 'e764', text: '新问题请确认' }
+      }
+    ]
+    bots = await monitor.refresh({ pinnedBotName: '小助手' })
+    assert.equal(monitor.getUnreadBubbleMessage(bots[0])?.id, `confirm:小助手:${rawUid}:e765`)
+
+    // 5) Once needsYouCount drops to 0, immediately exits waiting -> working (since worker active)
+    clock += 2000
+    needsYouItems = []
+    bots = await monitor.refresh({ pinnedBotName: '小助手' })
+    assert.equal(bots[0].needsYouCount, 0)
+    assert.equal(bots[0].needsConfirmation, false)
+    assert.equal(bots[0].state, 'working')
+    assert.equal(monitor.getUnreadBubbleMessage(bots[0]), null)
+
+    // 6) When workers also finish -> done hold -> idle
+    workers = []
+    clock += 1000
+    bots = await monitor.refresh({ pinnedBotName: '小助手' })
+    assert.equal(bots[0].state, 'done')
+    clock += 5000
+    bots = await monitor.refresh({ pinnedBotName: '小助手' })
+    assert.equal(bots[0].state, 'idle')
   })
 
   test('fails softly when CLI errors without discarding previously known bots', async () => {

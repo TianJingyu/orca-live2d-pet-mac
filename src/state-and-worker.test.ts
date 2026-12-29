@@ -542,6 +542,9 @@ describe('web/overlay-macos.js bot follow mode, scrollable bubble, and idle cute
           if (el.className.includes('bubble-body')) {
             return { left: 20, top: 50, right: 370, bottom: 240, width: 350, height: 190 }
           }
+          if (classes.has('bot-confirm-pill')) {
+            return { left: 120, top: 200, right: 300, bottom: 230, width: 180, height: 30 }
+          }
           return { left: 14, top: 14, right: 380, bottom: 250, width: 366, height: 236 }
         }
       }
@@ -694,6 +697,10 @@ describe('web/overlay-macos.js bot follow mode, scrollable bubble, and idle cute
       pinnedBotName: string
       workingAnimActive: boolean
       workingPropsMounted: boolean
+      needsConfirm: boolean
+      needsYouCount: number
+      confirmMinimized: boolean
+      confirmKey: string
     }
 
     // Enter bot-follow mode in idle state: zero bubble.
@@ -784,13 +791,16 @@ describe('web/overlay-macos.js bot follow mode, scrollable bubble, and idle cute
     assert.equal(getHealth().bubbleVisible, false)
     assert.ok(swiftMessages.some((m) => m.type === 'bubbleBounds' && m.visible === false))
 
-    // Confirmation bubble shows amber prompt; clicking × closes it immediately.
+    // Confirmation bubble: × minimizes to clickable compact amber pill while STAYING in waiting!
     onOrcaState({
       targetMode: 'bot',
       pinnedBotName: '小助手',
       state: 'waiting',
+      needsConfirmation: true,
+      needsYouCount: 2,
+      confirmKey: 'confirm:小助手:u1:e760',
       botMessage: {
-        id: 'confirm:小助手:2',
+        id: 'confirm:小助手:u1:e760',
         kind: 'confirm',
         botName: '小助手',
         text: '请确认继续',
@@ -799,8 +809,107 @@ describe('web/overlay-macos.js bot follow mode, scrollable bubble, and idle cute
     })
     assert.equal(getHealth().bubbleVisible, true)
     assert.equal(getHealth().bubbleKind, 'confirm')
+    assert.equal(getHealth().effectiveState, 'waiting')
+    assert.equal(getHealth().needsConfirm, true)
+    assert.equal(getHealth().needsYouCount, 2)
+    assert.equal(getHealth().confirmMinimized, false)
     assert.ok(getHealth().bubbleText.includes('请确认继续'))
+    assert.ok(getHealth().bubbleText.includes('(2)'))
+
+    // Click × -> minimizes to compact amber pill, posts confirmDismissed=true, keeps waiting!
     macTapAt(358, 28)
+    assert.equal(getHealth().bubbleVisible, true)
+    assert.equal(getHealth().bubbleKind, 'confirm-pill')
+    assert.equal(getHealth().confirmMinimized, true)
+    assert.equal(getHealth().effectiveState, 'waiting')
+    assert.equal(getHealth().workingAnimActive, false)
+    assert.ok(getHealth().bubbleText.includes('小助手 · 需要你确认 (2)…'))
+    assert.ok(
+      swiftMessages.some(
+        (m) =>
+          m.type === 'confirmDismissed' &&
+          m.dismissed === true &&
+          m.key === 'confirm:小助手:u1:e760'
+      )
+    )
+
+    // Repeated state push with SAME unchanged confirm key keeps pill minimized (never auto-reopens).
+    onOrcaState({
+      targetMode: 'bot',
+      pinnedBotName: '小助手',
+      state: 'waiting',
+      needsConfirmation: true,
+      needsYouCount: 2,
+      confirmKey: 'confirm:小助手:u1:e760',
+      botMessage: {
+        id: 'confirm:小助手:u1:e760',
+        kind: 'confirm',
+        botName: '小助手',
+        text: '请确认继续',
+        requiresAttention: true
+      }
+    })
+    assert.equal(getHealth().bubbleKind, 'confirm-pill')
+    assert.equal(getHealth().confirmMinimized, true)
+    assert.equal(getHealth().effectiveState, 'waiting')
+
+    // Clicking the compact amber pill re-expands the full confirm bubble.
+    macTapAt(200, 215)
+    assert.equal(getHealth().bubbleKind, 'confirm')
+    assert.equal(getHealth().confirmMinimized, false)
+
+    // Minimize via bubbleAction close, then re-expand via expand: true.
+    bubbleAction({ close: true })
+    assert.equal(getHealth().bubbleKind, 'confirm-pill')
+    assert.equal(getHealth().confirmMinimized, true)
+    bubbleAction({ expand: true })
+    assert.equal(getHealth().bubbleKind, 'confirm')
+    assert.equal(getHealth().confirmMinimized, false)
+
+    // Minimize again, then receive a NEW confirm key -> auto-expands & resets confirmDismissed=false!
+    bubbleAction({ close: true })
+    assert.equal(getHealth().confirmMinimized, true)
+    onOrcaState({
+      targetMode: 'bot',
+      pinnedBotName: '小助手',
+      state: 'waiting',
+      needsConfirmation: true,
+      needsYouCount: 1,
+      confirmKey: 'confirm:小助手:u1:e765',
+      botMessage: {
+        id: 'confirm:小助手:u1:e765',
+        kind: 'confirm',
+        botName: '小助手',
+        text: '新问题请拍板',
+        requiresAttention: true
+      }
+    })
+    assert.equal(getHealth().bubbleKind, 'confirm')
+    assert.equal(getHealth().confirmMinimized, false)
+    assert.ok(getHealth().bubbleText.includes('新问题请拍板'))
+    assert.ok(
+      swiftMessages.some(
+        (m) =>
+          m.type === 'confirmDismissed' &&
+          m.dismissed === false &&
+          m.key === 'confirm:小助手:u1:e765'
+      )
+    )
+
+    // Clearing needs-you exits waiting and hides confirm bubble/pill completely.
+    onOrcaState({
+      targetMode: 'bot',
+      pinnedBotName: '小助手',
+      state: 'idle',
+      needsConfirmation: false,
+      needsYouCount: 0,
+      confirmKey: '',
+      botMessage: null
+    })
+    assert.equal(getHealth().effectiveState, 'idle')
+    assert.equal(getHealth().needsConfirm, false)
+    assert.equal(getHealth().needsYouCount, 0)
+    assert.equal(getHealth().confirmMinimized, false)
     assert.equal(getHealth().bubbleVisible, false)
   })
 })
@@ -937,7 +1046,7 @@ describe('web/live2d-stage.js IdleCuteController & DafeiyuWorkingController', ()
     assert.equal(ctrl.triggerNow('roll'), false)
   })
 
-  test('DafeiyuWorkingController mounts rice+laptop SVG props ONLY for ds-h-v3 in working state and cleans up cleanly', () => {
+  test('DafeiyuWorkingController drives 4-frame sprite canvas ONLY for ds-h-v3 in working state and cross-fades cleanly', () => {
     let clock = 0
     let modelId = 'gemini-little'
     let state = 'working'
@@ -946,46 +1055,54 @@ describe('web/live2d-stage.js IdleCuteController & DafeiyuWorkingController', ()
     let suppressed = false
     const paramOverlays: Array<Record<string, number> | null> = []
     const stageTransforms: Array<Record<string, number> | null> = []
+    const createdImgs: Array<{ src: string; complete: boolean; naturalWidth: number }> = []
+    const live2dCanvas = { style: { opacity: '1' } }
 
-    interface MockSvgNode {
-      tag: string
-      attrs: Record<string, string>
-      children: MockSvgNode[]
-      textContent: string
-      style: Record<string, string>
-      ownerDocument: unknown
-      setAttribute: (k: string, v: string) => void
-      appendChild: (c: MockSvgNode) => MockSvgNode
+    const fakeCtx = {
+      setTransform: () => {},
+      clearRect: () => {},
+      save: () => {},
+      restore: () => {},
+      translate: () => {},
+      rotate: () => {},
+      scale: () => {},
+      drawImage: () => {},
+      beginPath: () => {},
+      moveTo: () => {},
+      quadraticCurveTo: () => {},
+      stroke: () => {},
+      fillText: () => {},
+      getImageData: (x: number) => ({ data: new Uint8ClampedArray([0, 0, 0, x >= 150 ? 255 : 0]) })
     }
-    const makeNode = (tag: string, ownerDoc: unknown): MockSvgNode => {
-      const node: MockSvgNode = {
-        tag,
-        attrs: {},
-        children: [],
-        textContent: '',
-        style: {},
-        ownerDocument: ownerDoc,
-        setAttribute: (k, v) => { node.attrs[k] = v },
-        appendChild: (c) => { node.children.push(c); return c }
-      }
-      return node
+    const workCanvas = {
+      width: 420,
+      height: 580,
+      style: { opacity: '0', display: 'none' },
+      getContext: () => fakeCtx,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 420, height: 580 })
     }
-    const fakeDoc = {
-      createElementNS: (_ns: string, tag: string) => makeNode(tag, fakeDoc)
-    }
-    const svgRoot = makeNode('svg', fakeDoc)
 
     const fakeStage = {
       isReady: true,
-      getArtScreenBounds: () => ({ left: 90, top: 260, width: 240, height: 300, bottom: 560 }),
+      canvas: live2dCanvas,
       getCssSize: () => ({ width: 420, height: 580 }),
       setWorkingParamOverlay: (p: Record<string, number> | null) => { paramOverlays.push(p) },
       setStageOverlayTransform: (_slot: string, tr: Record<string, number> | null) => { stageTransforms.push(tr) }
     }
 
+    class FakeImage {
+      src = ''
+      decoding = ''
+      complete = true
+      naturalWidth = 420
+      constructor() {
+        createdImgs.push(this)
+      }
+    }
+
     const sandbox: Record<string, unknown> = {
-      window: {},
-      document: fakeDoc,
+      window: { devicePixelRatio: 1 },
+      Image: FakeImage,
       performance: { now: () => clock }
     }
     vm.createContext(sandbox)
@@ -993,16 +1110,17 @@ describe('web/live2d-stage.js IdleCuteController & DafeiyuWorkingController', ()
     const { DafeiyuWorkingController } = (sandbox.window as Record<string, unknown>).Live2DPet as {
       DafeiyuWorkingController: new (
         s: unknown,
-        svg: unknown,
+        canvas: unknown,
         opts: Record<string, unknown>
       ) => {
         tick: () => void
         forceClear: () => void
-        getStatus: () => { active: boolean; phase: string; propsMounted: boolean; blend: number }
+        probePixelAlphaAt: (vx: number, vy: number) => { hit: boolean; alpha: number } | null
+        getStatus: () => { active: boolean; phase: string; frame: string; propsMounted: boolean; blend: number }
       }
     }
 
-    const ctrl = new DafeiyuWorkingController(fakeStage, svgRoot, {
+    const ctrl = new DafeiyuWorkingController(fakeStage, workCanvas, {
       getModelId: () => modelId,
       getState: () => state,
       isVisible: () => visible,
@@ -1011,87 +1129,96 @@ describe('web/live2d-stage.js IdleCuteController & DafeiyuWorkingController', ()
       now: () => clock
     })
 
-    // Non-ds-h-v3 models must NEVER mount props.
+    // Non-ds-h-v3 models must NEVER activate or fade Live2D canvas.
     ctrl.tick()
     assert.equal(ctrl.getStatus().active, false)
     assert.equal(ctrl.getStatus().propsMounted, false)
-    assert.equal(svgRoot.children.length, 0)
+    assert.equal(createdImgs.length, 0)
+    assert.equal(live2dCanvas.style.opacity, '1')
 
-    // Switch to ds-h-v3 in working -> mounts all 4 groups (bowl, spoon, mouth rice, laptop).
+    // Switch to ds-h-v3 in working -> preloads all 4 frames & cross-fades cleanly.
     modelId = 'ds-h-v3'
     ctrl.tick()
     assert.equal(ctrl.getStatus().active, true)
     assert.equal(ctrl.getStatus().propsMounted, true)
     assert.equal(ctrl.getStatus().phase, 'eating')
-    assert.ok(svgRoot.children.some((c) => c.attrs.id === 'prop-rice-bowl'))
-    assert.ok(svgRoot.children.some((c) => c.attrs.id === 'prop-feeding-spoon'))
-    assert.ok(svgRoot.children.some((c) => c.attrs.id === 'prop-mouth-rice'))
-    assert.ok(svgRoot.children.some((c) => c.attrs.id === 'prop-laptop'))
+    assert.equal(ctrl.getStatus().frame, 'eat-1')
+    assert.equal(createdImgs.length, 4)
+    assert.deepEqual(
+      createdImgs.map((i) => i.src),
+      [
+        './assets/dafeiyu-work/eat-1.webp',
+        './assets/dafeiyu-work/eat-2.webp',
+        './assets/dafeiyu-work/code-1.webp',
+        './assets/dafeiyu-work/code-2.webp'
+      ]
+    )
 
-    const bowlEl = svgRoot.children.find((c) => c.attrs.id === 'prop-rice-bowl')!
-    const mouthRiceEl = svgRoot.children.find((c) => c.attrs.id === 'prop-mouth-rice')!
-    const parseY = (tf: string) => {
-      const m = /translate\([^,]+,\s*([-\d.]+)\)/.exec(tf || '')
-      return m ? Number(m[1]) : NaN
-    }
-
-    // Advance to first bite wide-open mouth feeding (~720ms of 4000ms cycle).
-    for (let t = 50; t <= 720; t += 50) {
+    // Advance to eat-2 (~900ms): fully blended, Live2D canvas faded to 0, work canvas opaque=1.
+    for (let t = 50; t <= 900; t += 50) {
       clock = t
       ctrl.tick()
     }
     assert.equal(ctrl.getStatus().phase, 'eating')
+    assert.equal(ctrl.getStatus().frame, 'eat-2')
     assert.equal(ctrl.getStatus().blend, 1)
-    const eatParams = paramOverlays[paramOverlays.length - 1]
-    assert.ok(eatParams && (eatParams.mouthOpenY ?? 0) >= 0.75)
-    assert.ok(eatParams && (eatParams.cheek ?? 0) > 0.5)
-    const huggedBowlY = parseY(bowlEl.attrs.transform)
-    assert.equal(mouthRiceEl.attrs.opacity, '1')
+    assert.equal(live2dCanvas.style.opacity, '0.000')
+    assert.equal(workCanvas.style.opacity, '1.000')
+    assert.equal(workCanvas.style.display, 'block')
 
-    // Advance into urgent coding phase (~2600ms of 4000ms cycle).
-    for (let t = 750; t <= 2600; t += 50) {
+    // Pixel alpha hit-testing delegates accurately to work-stage canvas.
+    const missHit = ctrl.probePixelAlphaAt(20, 20)
+    assert.deepEqual(missHit && { ...missHit }, { hit: false, alpha: 0 })
+    const opaqueHit = ctrl.probePixelAlphaAt(220, 320)
+    assert.deepEqual(opaqueHit && { ...opaqueHit }, { hit: true, alpha: 255 })
+
+    // Advance into coding burst (~2700ms & ~2900ms) -> alternates code-1 <-> code-2!
+    for (let t = 950; t <= 2700; t += 50) {
       clock = t
       ctrl.tick()
     }
     assert.equal(ctrl.getStatus().phase, 'coding')
-    const codeParams = paramOverlays[paramOverlays.length - 1]
-    assert.ok(codeParams && (codeParams.eyeBallX ?? 0) > 0.4)
-    const deskBowlY = parseY(bowlEl.attrs.transform)
-    assert.ok(deskBowlY > huggedBowlY + 15)
-    assert.equal(mouthRiceEl.attrs.opacity, '1')
+    const codeFrameA = ctrl.getStatus().frame
+    assert.ok(codeFrameA === 'code-1' || codeFrameA === 'code-2')
+    clock = 2860
+    ctrl.tick()
+    const codeFrameB = ctrl.getStatus().frame
+    assert.ok(codeFrameB === 'code-1' || codeFrameB === 'code-2')
+    assert.notEqual(codeFrameB, codeFrameA)
 
-    // Leaving working smoothly fades out and unmounts props cleanly.
+    // Leaving working smoothly fades back to Live2D opacity=1 and hides work-stage.
     state = 'idle'
-    for (let t = 2650; t <= 2950; t += 50) {
+    for (let t = 2910; t <= 3300; t += 50) {
       clock = t
       ctrl.tick()
     }
     assert.equal(ctrl.getStatus().active, false)
     assert.equal(ctrl.getStatus().propsMounted, false)
-    assert.equal(paramOverlays[paramOverlays.length - 1], null)
-    assert.equal(stageTransforms[stageTransforms.length - 1], null)
-    assert.equal(svgRoot.style.opacity, '0')
-    assert.equal(svgRoot.style.display, 'none')
+    assert.equal(live2dCanvas.style.opacity, '1')
+    assert.equal(workCanvas.style.opacity, '0')
+    assert.equal(workCanvas.style.display, 'none')
 
-    // Dragging, suppressing (idle cute roll), or switching away from ds-h-v3 immediately clears.
+    // Suppressing (idle cute roll) or switching away from ds-h-v3 immediately clears.
     state = 'working'
-    clock = 2300
+    clock = 3350
     ctrl.tick()
     assert.equal(ctrl.getStatus().propsMounted, true)
     suppressed = true
-    clock = 2320
+    clock = 3370
     ctrl.tick()
     assert.equal(ctrl.getStatus().propsMounted, false)
-    assert.equal(ctrl.getStatus().active, false)
+    assert.equal(live2dCanvas.style.opacity, '1')
     suppressed = false
-    clock = 2330
+    clock = 3380
     ctrl.tick()
     assert.equal(ctrl.getStatus().propsMounted, true)
     modelId = 'hiyori'
-    clock = 2350
+    clock = 3400
     ctrl.tick()
     assert.equal(ctrl.getStatus().propsMounted, false)
-    assert.equal(ctrl.getStatus().active, false)
+    assert.equal(live2dCanvas.style.opacity, '1')
+    assert.equal(paramOverlays[paramOverlays.length - 1], null)
+    assert.equal(stageTransforms[stageTransforms.length - 1], null)
     void dragging
     void visible
   })

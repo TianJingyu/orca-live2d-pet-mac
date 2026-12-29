@@ -34,7 +34,18 @@ final class OverlayController: NSObject, NSApplicationDelegate, WKNavigationDele
     private var currentPinnedBotName = ""
     private var currentBots: [MenuBotEntry] = []
     private var needsConfirmation = false
+    private var currentConfirmKey = ""
+    private var dismissedConfirmKey = ""
+    private var needsYouCount = 0
     private var demoNeedsConfirmation = false
+
+    private var confirmRequiresAttention: Bool {
+        guard needsConfirmation else { return false }
+        if currentConfirmKey.isEmpty {
+            return dismissedConfirmKey.isEmpty
+        }
+        return currentConfirmKey != dismissedConfirmKey
+    }
     private var currentCatalog: [MenuCatalogEntry] = []
     private var modelLoaded = false
     private var webglErrorCount = 0
@@ -247,7 +258,7 @@ final class OverlayController: NSObject, NSApplicationDelegate, WKNavigationDele
     }
 
     private func computeDesiredVisibility() -> Bool {
-        if isDragging || isMenuOpen || needsConfirmation || demoNeedsConfirmation {
+        if isDragging || isMenuOpen || confirmRequiresAttention || demoNeedsConfirmation {
             return true
         }
         switch mode {
@@ -599,12 +610,32 @@ final class OverlayController: NSObject, NSApplicationDelegate, WKNavigationDele
                     )
                 }
             }
-            if let confirmFlag = msg["needsConfirmation"] as? Bool {
-                let changed = confirmFlag != needsConfirmation
+            let prevAttention = confirmRequiresAttention
+            if let nyc = msg["needsYouCount"] as? Int {
+                needsYouCount = nyc
+            } else if let nycD = msg["needsYouCount"] as? Double {
+                needsYouCount = Int(round(nycD))
+            }
+            if let confirmFlag = (msg["needsConfirmation"] as? Bool) ?? (msg["needsConfirm"] as? Bool) {
                 needsConfirmation = confirmFlag
-                if changed {
-                    applyVisibility(computeDesiredVisibility(), force: false)
-                }
+            }
+            if let ck = msg["confirmKey"] as? String {
+                currentConfirmKey = ck
+            } else if let bm = msg["botMessage"] as? [String: Any],
+                      (bm["kind"] as? String) == "confirm",
+                      let bmid = bm["id"] as? String
+            {
+                currentConfirmKey = bmid
+            } else if !needsConfirmation {
+                currentConfirmKey = ""
+            }
+            if !needsConfirmation {
+                currentConfirmKey = ""
+                dismissedConfirmKey = ""
+                needsYouCount = 0
+            }
+            if confirmRequiresAttention != prevAttention {
+                applyVisibility(computeDesiredVisibility(), force: false)
             }
             if let rawCatalog = msg["catalog"] as? [[String: Any]] {
                 currentCatalog = rawCatalog.compactMap { row in
@@ -655,6 +686,7 @@ final class OverlayController: NSObject, NSApplicationDelegate, WKNavigationDele
             else if let dyi = msg["deltaY"] as? Int { payload["deltaY"] = Double(dyi) }
             if let hv = msg["hover"] as? Bool { payload["hover"] = hv }
             if let cl = msg["close"] as? Bool { payload["close"] = cl }
+            if let ex = msg["expand"] as? Bool { payload["expand"] = ex }
             if let data = try? JSONSerialization.data(withJSONObject: payload),
                let json = String(data: data, encoding: .utf8)
             {
@@ -739,7 +771,17 @@ final class OverlayController: NSObject, NSApplicationDelegate, WKNavigationDele
                     if let wp = dict["workingPhase"] as? String { payload["workingPhase"] = wp }
                     if let wm = dict["workingPropsMounted"] as? Bool { payload["workingPropsMounted"] = wm }
                     if let aw = dict["activeWorkerCount"] as? Int { payload["activeWorkerCount"] = aw }
+                    payload["needsConfirm"] = (dict["needsConfirm"] as? Bool) ?? self.needsConfirmation
+                    payload["needsYouCount"] = (dict["needsYouCount"] as? Int) ?? self.needsYouCount
+                    payload["confirmMinimized"] = (dict["confirmMinimized"] as? Bool) ?? false
+                    payload["confirmKey"] = (dict["confirmKey"] as? String) ?? self.currentConfirmKey
+                } else {
+                    payload["needsConfirm"] = self.needsConfirmation
+                    payload["needsYouCount"] = self.needsYouCount
+                    payload["confirmMinimized"] = false
+                    payload["confirmKey"] = self.currentConfirmKey
                 }
+                payload["confirmRequiresAttention"] = self.confirmRequiresAttention
                 self.ipc?.send(payload)
             }
 
@@ -862,6 +904,22 @@ final class OverlayController: NSObject, NSApplicationDelegate, WKNavigationDele
                 "sessionId": (body["sessionId"] as? String) ?? "",
                 "botName": (body["botName"] as? String) ?? "",
             ])
+
+        case "confirmDismissed":
+            let dismissed = (body["dismissed"] as? Bool) ?? false
+            let key = (body["key"] as? String) ?? ""
+            let prevAttention = confirmRequiresAttention
+            if dismissed {
+                dismissedConfirmKey = key.isEmpty
+                    ? (currentConfirmKey.isEmpty ? "__dismissed__" : currentConfirmKey)
+                    : key
+                demoNeedsConfirmation = false
+            } else if key.isEmpty || key != dismissedConfirmKey {
+                dismissedConfirmKey = ""
+            }
+            if confirmRequiresAttention != prevAttention {
+                applyVisibility(computeDesiredVisibility(), force: false)
+            }
 
         case "bubbleBounds":
             let visible = (body["visible"] as? Bool) ?? false

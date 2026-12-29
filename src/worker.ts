@@ -211,6 +211,8 @@ class Live2DPetController {
     displayLabel: string
     activeWorkerCount: number
     needsConfirmation: boolean
+    needsYouCount: number
+    confirmKey: string
     confirmationPrompt: string
     botMessage: BotBubbleMessage | null
   } {
@@ -225,7 +227,9 @@ class Live2DPetController {
           ? liveWsState
           : botCliState
       const activeWorkerCount = bot?.activeWorkerCount ?? 0
+      const needsYouCount = bot?.needsYouCount ?? 0
       const needsConfirmation =
+        needsYouCount > 0 ||
         mergedState === 'waiting' ||
         Boolean(bot?.needsConfirmation) ||
         Boolean(botWsId && this.workspacePermissionIds.has(botWsId))
@@ -239,6 +243,7 @@ class Live2DPetController {
             ...bot,
             state: finalState,
             needsConfirmation,
+            needsYouCount,
             confirmationPrompt
           })
         : needsConfirmation
@@ -254,6 +259,7 @@ class Live2DPetController {
               requiresAttention: true
             }
           : null
+      const confirmKey = botMessage?.kind === 'confirm' ? botMessage.id : ''
       const displayLabel = `🤖 ${this.pinnedBotName}`
       return {
         state: finalState,
@@ -264,6 +270,8 @@ class Live2DPetController {
         displayLabel,
         activeWorkerCount,
         needsConfirmation,
+        needsYouCount,
+        confirmKey,
         confirmationPrompt,
         botMessage
       }
@@ -279,6 +287,19 @@ class Live2DPetController {
         const confirmationPrompt = needsConfirmation
           ? `「${displayLabel}」正在等待你的确认，点击气泡前往 Orca 处理 →`
           : ''
+        const botMessage: BotBubbleMessage | null = needsConfirmation
+          ? {
+              id: `confirm:session:${rec.id}:${rec.updatedAt}`,
+              kind: 'confirm',
+              botName: displayLabel,
+              text: confirmationPrompt,
+              fullText: confirmationPrompt,
+              timestamp: rec.updatedAt || Date.now(),
+              workspaceId: rec.workspaceId,
+              sessionId: rec.id,
+              requiresAttention: true
+            }
+          : null
         return {
           state: rec.state,
           agent: displayLabel,
@@ -288,20 +309,10 @@ class Live2DPetController {
           displayLabel,
           activeWorkerCount: 0,
           needsConfirmation,
+          needsYouCount: 0,
+          confirmKey: botMessage?.kind === 'confirm' ? botMessage.id : '',
           confirmationPrompt,
-          botMessage: needsConfirmation
-            ? {
-                id: `confirm:session:${rec.id}:${rec.updatedAt}`,
-                kind: 'confirm',
-                botName: displayLabel,
-                text: confirmationPrompt,
-                fullText: confirmationPrompt,
-                timestamp: rec.updatedAt || Date.now(),
-                workspaceId: rec.workspaceId,
-                sessionId: rec.id,
-                requiresAttention: true
-              }
-            : null
+          botMessage
         }
       }
     }
@@ -313,6 +324,19 @@ class Live2DPetController {
     const confirmationPrompt = needsConfirmation
       ? `「${confirmName}」正在等待你的确认，点击气泡前往 Orca 处理 →`
       : ''
+    const botMessage: BotBubbleMessage | null = needsConfirmation
+      ? {
+          id: `confirm:ws:${wsId ?? ''}:${Math.floor(Date.now() / 5000)}`,
+          kind: 'confirm',
+          botName: confirmName,
+          text: confirmationPrompt,
+          fullText: confirmationPrompt,
+          timestamp: Date.now(),
+          workspaceId: wsId ?? '',
+          sessionId: matchedBot?.sessionId ?? '',
+          requiresAttention: true
+        }
+      : null
     return {
       state,
       agent: label,
@@ -322,20 +346,10 @@ class Live2DPetController {
       displayLabel: label,
       activeWorkerCount: 0,
       needsConfirmation,
+      needsYouCount: 0,
+      confirmKey: botMessage?.kind === 'confirm' ? botMessage.id : '',
       confirmationPrompt,
-      botMessage: needsConfirmation
-        ? {
-            id: `confirm:ws:${wsId ?? ''}:${Math.floor(Date.now() / 5000)}`,
-            kind: 'confirm',
-            botName: confirmName,
-            text: confirmationPrompt,
-            fullText: confirmationPrompt,
-            timestamp: Date.now(),
-            workspaceId: wsId ?? '',
-            sessionId: matchedBot?.sessionId ?? '',
-            requiresAttention: true
-          }
-        : null
+      botMessage
     }
   }
 
@@ -363,6 +377,9 @@ class Live2DPetController {
       bots: this.botMonitor.getBots(),
       active_worker_count: target.activeWorkerCount,
       needs_confirmation: target.needsConfirmation,
+      needs_confirm: target.needsConfirmation,
+      needs_you_count: target.needsYouCount,
+      confirm_key: target.confirmKey,
       confirmation_prompt: target.confirmationPrompt,
       bot_message: target.botMessage,
       settings: this.settings,
@@ -389,11 +406,15 @@ class Live2DPetController {
         state: b.state,
         activeWorkerCount: b.activeWorkerCount,
         needsConfirmation: b.needsConfirmation,
+        needsYouCount: b.needsYouCount,
         workspaceId: b.workspaceId,
         sessionId: b.sessionId
       })),
       activeWorkerCount: target.activeWorkerCount,
       needsConfirmation: target.needsConfirmation,
+      needsConfirm: target.needsConfirmation,
+      needsYouCount: target.needsYouCount,
+      confirmKey: target.confirmKey,
       confirmationPrompt: target.confirmationPrompt,
       botMessage: target.botMessage,
       modelId: resolved.modelId,
@@ -911,7 +932,7 @@ class Live2DPetController {
     const sig = [
       ...bots.map(
         (b) =>
-          `${b.name}:${b.workspaceId}:${b.sessionId}:${b.state}:${b.activeWorkerCount}:${b.needsConfirmation ? 1 : 0}:${b.lastReplyAt}:${b.lastReply.slice(0, 24)}`
+          `${b.name}:${b.workspaceId}:${b.sessionId}:${b.state}:${b.activeWorkerCount}:${b.needsConfirmation ? 1 : 0}:${b.needsYouCount}:${b.needsYouKey}:${b.lastReplyAt}:${b.lastReply.slice(0, 24)}`
       ),
       `unread:${unreadId}`
     ].join('|')

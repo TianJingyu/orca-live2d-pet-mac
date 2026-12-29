@@ -54,7 +54,7 @@ declare module 'orca' {
       output: { ok: boolean }
     }
     'pet.interactOverlayBubble': {
-      input: { deltaY?: number; hover?: boolean; close?: boolean }
+      input: { deltaY?: number; hover?: boolean; close?: boolean; expand?: boolean }
       output: { ok: boolean }
     }
     'pet.getOverlayHealth': {
@@ -83,6 +83,11 @@ declare module 'orca' {
         workingPhase?: string
         workingPropsMounted?: boolean
         activeWorkerCount?: number
+        needsConfirm?: boolean
+        needsYouCount?: number
+        confirmMinimized?: boolean
+        confirmKey?: string
+        confirmRequiresAttention?: boolean
       }
     }
     'pet.probeOverlayHit': {

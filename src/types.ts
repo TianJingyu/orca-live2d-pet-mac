@@ -114,6 +114,10 @@ export interface BotInfo {
   activeWorkerCount: number
   needsConfirmation: boolean
   confirmationPrompt: string
+  needsYouCount: number
+  needsYouTitle: string
+  needsYouQuestion: string
+  needsYouKey: string
   lastReply: string
   lastReplyAt: number
   updatedAt: number
@@ -179,6 +183,9 @@ export interface SidebarStatePayload {
   bots: BotInfo[]
   active_worker_count: number
   needs_confirmation: boolean
+  needs_confirm: boolean
+  needs_you_count: number
+  confirm_key: string
   confirmation_prompt: string
   bot_message: BotBubbleMessage | null
   settings: PetSettings

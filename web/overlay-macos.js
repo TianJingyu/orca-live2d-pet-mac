@@ -58,7 +58,7 @@
   class MacosOverlayPetApp {
     constructor() {
       this.canvas = document.getElementById("stage");
-      this.propsSvgEl = document.getElementById("props-stage");
+      this.workCanvasEl = document.getElementById("work-stage");
       this.bubbleEl = document.getElementById("bubble");
       this.bubbleBodyEl = null;
       this.bubbleOpenBtnEl = null;
@@ -145,6 +145,11 @@
       this.targetMode = "workspace";
       this.pinnedBotName = "";
       this.activeWorkerCount = 0;
+      this.needsConfirm = false;
+      this.needsYouCount = 0;
+      this.activeConfirmMsg = null;
+      this.dismissedConfirmKey = "";
+      this.confirmMinimized = false;
       this.activeBotMsg = null;
       this.lastDisplayedBotMsgId = "";
       this.bubbleInteractive = false;
@@ -169,7 +174,7 @@
         : null;
 
       this.dafeiyuWorking = DafeiyuWorkingController
-        ? new DafeiyuWorkingController(this.stage, this.propsSvgEl, {
+        ? new DafeiyuWorkingController(this.stage, this.workCanvasEl, {
             getModelId: () => this.currentModelId,
             getState: () => this.effectiveState(),
             isVisible: () => this.isActive && this.modelLoaded,
@@ -289,6 +294,7 @@
         "lyric",
         "bot-reply",
         "bot-confirm",
+        "bot-confirm-pill",
         "bot-status",
         "working",
         "interactive",
@@ -297,8 +303,95 @@
       this.syncBubbleBounds();
     }
 
+    positionCompactPillAboveHead(offsetPx = 42, useWorkingBounds = false) {
+      let top = NaN;
+      if (useWorkingBounds && this.dafeiyuWorking?.getSpriteScreenBounds) {
+        const wb = this.dafeiyuWorking.getSpriteScreenBounds();
+        if (wb && Number.isFinite(wb.top)) top = wb.top;
+      }
+      if (!Number.isFinite(top) && this.stage?.getArtScreenBounds) {
+        const art = this.stage.getArtScreenBounds();
+        if (art && Number.isFinite(art.top)) top = art.top;
+      }
+      if (Number.isFinite(top)) {
+        this.bubbleEl.style.top = `${Math.max(14, Math.round(top - offsetPx))}px`;
+      }
+    }
+
+    showConfirmStatusPill(msg) {
+      if (!msg) return;
+      this.clearBubbleTimer();
+      this.bubbleLyric = false;
+      this.activeBotMsg = msg;
+      this.activeConfirmMsg = msg;
+      this.bubbleInteractive = true;
+      this.bubbleHovered = false;
+      this.bubbleAutoHidePaused = false;
+      this.bubbleBodyEl = null;
+      this.bubbleOpenBtnEl = null;
+      this.bubbleCloseBtnEl = null;
+      this.bubbleKind = "confirm-pill";
+      this.bubbleEl.textContent = "";
+
+      const dot = document.createElement("span");
+      dot.className = "b-dot";
+      this.bubbleEl.appendChild(dot);
+
+      const label = document.createElement("span");
+      const botLabel = msg.botName || this.pinnedBotName || "Bot";
+      const countSuffix = this.needsYouCount > 1 ? ` (${this.needsYouCount})` : "";
+      label.textContent = `${botLabel} · 需要你确认${countSuffix}…`;
+      this.bubbleEl.appendChild(label);
+
+      this.bubbleEl.classList.remove(
+        "lyric",
+        "bot-reply",
+        "bot-confirm",
+        "bot-status",
+        "working",
+        "has-overflow"
+      );
+      this.bubbleEl.classList.add("visible", "interactive", "bot-confirm-pill");
+      this.positionCompactPillAboveHead(42, false);
+      this.syncBubbleBounds();
+      setTimeout(() => {
+        if (this.bubbleKind === "confirm-pill") {
+          this.syncBubbleBounds();
+        }
+      }, 30);
+    }
+
+    minimizeConfirmBubble() {
+      if (!this.activeConfirmMsg && this.activeBotMsg?.kind === "confirm") {
+        this.activeConfirmMsg = this.activeBotMsg;
+      }
+      if (!this.activeConfirmMsg) {
+        this.hideBubble();
+        return;
+      }
+      this.dismissedConfirmKey = this.activeConfirmMsg.id;
+      this.confirmMinimized = true;
+      postToSwift({
+        type: "confirmDismissed",
+        dismissed: true,
+        key: this.activeConfirmMsg.id,
+      });
+      this.showConfirmStatusPill(this.activeConfirmMsg);
+    }
+
+    expandConfirmBubble() {
+      if (!this.activeConfirmMsg) return false;
+      this.confirmMinimized = false;
+      this.showConversationBubble(this.activeConfirmMsg, 0);
+      return true;
+    }
+
     showBotStatusPill(state) {
-      if (this.activeBotMsg?.kind === "confirm" || this.activeBotMsg?.kind === "reply") {
+      if (
+        this.activeBotMsg?.kind === "confirm" ||
+        this.bubbleKind === "confirm-pill" ||
+        this.activeBotMsg?.kind === "reply"
+      ) {
         return;
       }
       const botLabel = this.pinnedBotName ? this.pinnedBotName : "Bot";
@@ -331,23 +424,23 @@
         "lyric",
         "bot-reply",
         "bot-confirm",
+        "bot-confirm-pill",
         "interactive",
         "has-overflow"
       );
       this.bubbleEl.classList.toggle("working", state === "working");
       this.bubbleEl.classList.add("visible", "bot-status");
-      if (this.stage?.getArtScreenBounds) {
-        const art = this.stage.getArtScreenBounds();
-        const pillTop = Math.max(14, Math.round(art.top - 42));
-        this.bubbleEl.style.top = `${pillTop}px`;
-      }
+      this.positionCompactPillAboveHead(state === "working" ? 36 : 42, state === "working");
       this.syncBubbleBounds();
     }
 
     showBubble(text, durationMs = 3200, { isLyric = false } = {}) {
       if (!text) return;
       if (this.isBotFollowMode()) return;
-      if (this.activeBotMsg?.kind === "confirm" && !isLyric) {
+      if (
+        (this.activeBotMsg?.kind === "confirm" || this.bubbleKind === "confirm-pill") &&
+        !isLyric
+      ) {
         return;
       }
       this.clearBubbleTimer();
@@ -365,6 +458,7 @@
       this.bubbleEl.classList.remove(
         "bot-reply",
         "bot-confirm",
+        "bot-confirm-pill",
         "bot-status",
         "working",
         "interactive",
@@ -406,6 +500,9 @@
       this.bubbleHovered = false;
       this.bubbleAutoHidePaused = false;
       this.bubbleKind = msg.kind === "confirm" ? "confirm" : "reply";
+      if (msg.kind === "confirm") {
+        this.activeConfirmMsg = msg;
+      }
       this.bubbleEl.textContent = "";
 
       const header = document.createElement("div");
@@ -418,7 +515,8 @@
         dot.className = "b-dot";
         titleWrap.appendChild(dot);
         const title = document.createElement("span");
-        title.textContent = `需要确认 · ${msg.botName || "Bot"}`;
+        const countSuffix = this.needsYouCount > 1 ? ` (${this.needsYouCount})` : "";
+        title.textContent = `需要确认 · ${msg.botName || "Bot"}${countSuffix}`;
         titleWrap.appendChild(title);
       } else {
         const title = document.createElement("span");
@@ -443,11 +541,15 @@
       const closeBtn = document.createElement("button");
       closeBtn.type = "button";
       closeBtn.className = "b-close-btn";
-      closeBtn.setAttribute?.("aria-label", "关闭气泡");
+      closeBtn.setAttribute?.("aria-label", msg.kind === "confirm" ? "收起确认气泡" : "关闭气泡");
       closeBtn.textContent = "×";
       closeBtn.addEventListener?.("click", (e) => {
         e?.stopPropagation?.();
-        this.hideBubble();
+        if (msg.kind === "confirm") {
+          this.minimizeConfirmBubble();
+        } else {
+          this.hideBubble();
+        }
       });
       actions.appendChild(closeBtn);
 
@@ -478,7 +580,14 @@
       this.bubbleCloseBtnEl = closeBtn;
 
       this.bubbleEl.style.top = "";
-      this.bubbleEl.classList.remove("lyric", "bot-reply", "bot-confirm", "bot-status", "working");
+      this.bubbleEl.classList.remove(
+        "lyric",
+        "bot-reply",
+        "bot-confirm",
+        "bot-confirm-pill",
+        "bot-status",
+        "working"
+      );
       this.bubbleEl.classList.add(
         "visible",
         "interactive",
@@ -869,6 +978,11 @@
       if (typeof payload.activeWorkerCount === "number" && Number.isFinite(payload.activeWorkerCount)) {
         this.activeWorkerCount = Math.max(0, Math.round(payload.activeWorkerCount));
       }
+      const prevNeedsYouCount = this.needsYouCount;
+      if (typeof payload.needsYouCount === "number" && Number.isFinite(payload.needsYouCount)) {
+        this.needsYouCount = Math.max(0, Math.round(payload.needsYouCount));
+      }
+      this.needsConfirm = Boolean(payload.needsConfirmation ?? payload.needsConfirm);
       const switchedTarget =
         this.targetMode !== prevTargetMode || this.pinnedBotName !== prevBotName;
       if (switchedTarget && this.targetMode === "bot") {
@@ -876,6 +990,10 @@
         this.director.clearScript();
         if (this.pinnedBotName !== prevBotName) {
           this.lastDisplayedBotMsgId = "";
+          this.activeConfirmMsg = null;
+          this.confirmMinimized = false;
+          this.dismissedConfirmKey = "";
+          postToSwift({ type: "confirmDismissed", dismissed: false, key: "" });
         }
         if (
           this.bubbleKind === "chatter" ||
@@ -961,22 +1079,63 @@
       const incomingBotMsg = payload.botMessage && typeof payload.botMessage === "object"
         ? payload.botMessage
         : null;
-      if (!this.demoState && incomingBotMsg && incomingBotMsg.id !== this.lastDisplayedBotMsgId) {
-        this.lastDisplayedBotMsgId = incomingBotMsg.id;
-        this.showConversationBubble(
-          incomingBotMsg,
-          incomingBotMsg.kind === "confirm" ? 0 : REPLY_DEFAULT_TTL_MS
-        );
-      } else if (!this.demoState && !incomingBotMsg && this.activeBotMsg?.kind === "confirm") {
-        this.lastDisplayedBotMsgId = "";
-        this.hideBubble();
+      if (!this.demoState && incomingBotMsg && incomingBotMsg.kind === "confirm") {
+        const isNewConfirmKey = incomingBotMsg.id !== this.dismissedConfirmKey;
+        if (isNewConfirmKey) {
+          this.dismissedConfirmKey = "";
+          this.confirmMinimized = false;
+          const needsRebuild =
+            this.bubbleKind !== "confirm" ||
+            this.activeConfirmMsg?.id !== incomingBotMsg.id ||
+            this.activeConfirmMsg?.text !== incomingBotMsg.text ||
+            prevNeedsYouCount !== this.needsYouCount;
+          this.activeConfirmMsg = incomingBotMsg;
+          this.lastDisplayedBotMsgId = incomingBotMsg.id;
+          if (needsRebuild) {
+            this.showConversationBubble(incomingBotMsg, 0);
+          }
+          postToSwift({ type: "confirmDismissed", dismissed: false, key: incomingBotMsg.id });
+        } else if (this.confirmMinimized) {
+          this.activeConfirmMsg = incomingBotMsg;
+          this.lastDisplayedBotMsgId = incomingBotMsg.id;
+          if (this.bubbleKind !== "confirm-pill" || prevNeedsYouCount !== this.needsYouCount) {
+            this.showConfirmStatusPill(incomingBotMsg);
+          }
+        } else {
+          const needsRebuild =
+            this.bubbleKind !== "confirm" ||
+            this.activeConfirmMsg?.text !== incomingBotMsg.text ||
+            prevNeedsYouCount !== this.needsYouCount;
+          this.activeConfirmMsg = incomingBotMsg;
+          this.lastDisplayedBotMsgId = incomingBotMsg.id;
+          if (needsRebuild) {
+            this.showConversationBubble(incomingBotMsg, 0);
+          }
+        }
+      } else if (!this.demoState) {
         if (
-          this.isBotFollowMode() &&
-          (this.effectiveState() === "thinking" ||
-            this.effectiveState() === "working" ||
-            this.effectiveState() === "error")
+          this.activeConfirmMsg ||
+          this.bubbleKind === "confirm" ||
+          this.bubbleKind === "confirm-pill"
         ) {
-          this.showBotStatusPill(this.effectiveState());
+          this.activeConfirmMsg = null;
+          this.confirmMinimized = false;
+          this.dismissedConfirmKey = "";
+          this.lastDisplayedBotMsgId = "";
+          postToSwift({ type: "confirmDismissed", dismissed: false, key: "" });
+          this.hideBubble();
+          if (
+            this.isBotFollowMode() &&
+            (this.effectiveState() === "thinking" ||
+              this.effectiveState() === "working" ||
+              this.effectiveState() === "error")
+          ) {
+            this.showBotStatusPill(this.effectiveState());
+          }
+        }
+        if (incomingBotMsg && incomingBotMsg.id !== this.lastDisplayedBotMsgId) {
+          this.lastDisplayedBotMsgId = incomingBotMsg.id;
+          this.showConversationBubble(incomingBotMsg, REPLY_DEFAULT_TTL_MS);
         }
       }
       this.idleCute?.syncEligibility();
@@ -996,6 +1155,12 @@
       if (this.isFallbackVisible()) {
         const hit = this.pointInRect(this.fallbackCardEl, vx, vy);
         return { hit, alpha: hit ? 255 : 0 };
+      }
+      if (this.dafeiyuWorking?.isActive?.()) {
+        const workHit = this.dafeiyuWorking.probePixelAlphaAt?.(vx, vy);
+        if (workHit && typeof workHit.hit === "boolean") {
+          return workHit;
+        }
       }
       if (!this.stage.isReady) {
         return { hit: false, alpha: 0 };
@@ -1051,8 +1216,16 @@
       };
       window.__macBubbleAction = (action) => {
         if (!action || typeof action !== "object") return;
+        if (action.expand === true) {
+          this.expandConfirmBubble();
+          return;
+        }
         if (action.close === true) {
-          this.hideBubble();
+          if (this.activeBotMsg?.kind === "confirm" && this.bubbleKind !== "confirm-pill") {
+            this.minimizeConfirmBubble();
+          } else if (this.bubbleKind !== "confirm-pill") {
+            this.hideBubble();
+          }
           return;
         }
         if (typeof action.hover === "boolean") {
@@ -1127,8 +1300,14 @@
           this.bubbleEl.classList.contains("visible") &&
           this.pointInRect(this.bubbleEl, x, y)
         ) {
-          if (this.bubbleCloseBtnEl && this.pointInRect(this.bubbleCloseBtnEl, x, y)) {
-            this.hideBubble();
+          if (this.bubbleKind === "confirm-pill") {
+            this.expandConfirmBubble();
+          } else if (this.bubbleCloseBtnEl && this.pointInRect(this.bubbleCloseBtnEl, x, y)) {
+            if (this.activeBotMsg?.kind === "confirm") {
+              this.minimizeConfirmBubble();
+            } else {
+              this.hideBubble();
+            }
           } else if (this.bubbleOpenBtnEl && this.pointInRect(this.bubbleOpenBtnEl, x, y)) {
             this.triggerOpenTargetFromBubble();
           }
@@ -1152,10 +1331,15 @@
       window.__macTriggerDemo = (state, text, botName) => {
         if (!state || state === "clear") {
           this.demoState = null;
+          this.activeConfirmMsg = null;
+          this.confirmMinimized = false;
+          this.dismissedConfirmKey = "";
+          postToSwift({ type: "confirmDismissed", dismissed: false, key: "" });
           if (
             this.activeBotMsg?.kind === "confirm" ||
             this.activeBotMsg?.kind === "reply" ||
-            this.bubbleKind === "status"
+            this.bubbleKind === "status" ||
+            this.bubbleKind === "confirm-pill"
           ) {
             this.hideBubble();
           }
@@ -1191,20 +1375,21 @@
               slot: "waiting",
             });
           }
-          this.showConversationBubble(
-            {
-              id: `demo-confirm-${Date.now()}`,
-              kind: "confirm",
-              botName: botName || "小助手",
-              text:
-                text ||
-                "v0.3.1 检查全部通过，请确认是否继续发布？点击右上角按钮前往 Orca 拍板。",
-              requiresAttention: true,
-              workspaceId: "",
-              sessionId: "",
-            },
-            0
-          );
+          const demoMsg = {
+            id: `demo-confirm-${Date.now()}`,
+            kind: "confirm",
+            botName: botName || "小助手",
+            text:
+              text ||
+              "v0.3.1 检查全部通过，请确认是否继续发布？点击右上角按钮前往 Orca 拍板。",
+            requiresAttention: true,
+            workspaceId: "",
+            sessionId: "",
+          };
+          this.confirmMinimized = false;
+          this.dismissedConfirmKey = "";
+          this.activeConfirmMsg = demoMsg;
+          this.showConversationBubble(demoMsg, 0);
           this.dafeiyuWorking?.tick();
           return;
         }
@@ -1302,6 +1487,7 @@
         const workStatus = this.dafeiyuWorking?.getStatus?.() || {
           active: false,
           phase: "",
+          frame: "",
           propsMounted: false,
         };
         return {
@@ -1311,6 +1497,10 @@
           webglErrorCount: this.webglErrorCount,
           effectiveState: this.effectiveState(),
           activeWorkerCount: this.activeWorkerCount,
+          needsConfirm: Boolean(this.needsConfirm || this.effectiveState() === "waiting"),
+          needsYouCount: this.needsYouCount,
+          confirmMinimized: this.confirmMinimized,
+          confirmKey: this.activeConfirmMsg?.id || "",
           zoomPct: this.currentZoomPct,
           targetMode: this.targetMode,
           pinnedBotName: this.pinnedBotName,
@@ -1330,6 +1520,7 @@
           modelRotationDeg: cuteStatus.rotationDeg || 0,
           workingAnimActive: Boolean(workStatus.active),
           workingPhase: workStatus.phase || "",
+          workingFrame: workStatus.frame || "",
           workingPropsMounted: Boolean(workStatus.propsMounted),
         };
       };
@@ -1342,6 +1533,12 @@
       });
       this.bubbleEl.addEventListener?.("mouseleave", () => {
         window.__setBubbleHovered?.(false);
+      });
+      this.bubbleEl.addEventListener?.("click", (e) => {
+        if (this.bubbleKind === "confirm-pill") {
+          e?.stopPropagation?.();
+          this.expandConfirmBubble();
+        }
       });
       this.webglGuard.install();
 
@@ -1364,6 +1561,16 @@
             }
             this.idleCute?.tick();
             this.dafeiyuWorking?.tick();
+            if (this.bubbleKind === "status" && this.effectiveState() === "working") {
+              const wb = this.dafeiyuWorking?.getSpriteScreenBounds?.();
+              if (wb && Number.isFinite(wb.top)) {
+                const desiredTop = Math.max(14, Math.round(wb.top - 36));
+                const curTop = parseInt(this.bubbleEl.style.top, 10);
+                if (!Number.isFinite(curTop) || Math.abs(curTop - desiredTop) > 2) {
+                  this.bubbleEl.style.top = `${desiredTop}px`;
+                }
+              }
+            }
             if (
               this.hasGaze &&
               !this.director.focusSuppressed &&

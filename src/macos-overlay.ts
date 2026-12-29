@@ -96,6 +96,11 @@ export interface OverlayHealthResult extends MacosOverlayStatusSnapshot {
   workingPhase?: string
   workingPropsMounted?: boolean
   activeWorkerCount?: number
+  needsConfirm?: boolean
+  needsYouCount?: number
+  confirmMinimized?: boolean
+  confirmKey?: string
+  confirmRequiresAttention?: boolean
 }
 
 export interface OverlayProbeHitResult {
@@ -812,6 +817,15 @@ export class MacosOverlayManager {
               : {}),
             ...(typeof msg.activeWorkerCount === 'number'
               ? { activeWorkerCount: msg.activeWorkerCount }
+              : {}),
+            ...(typeof msg.needsConfirm === 'boolean' ? { needsConfirm: msg.needsConfirm } : {}),
+            ...(typeof msg.needsYouCount === 'number' ? { needsYouCount: msg.needsYouCount } : {}),
+            ...(typeof msg.confirmMinimized === 'boolean'
+              ? { confirmMinimized: msg.confirmMinimized }
+              : {}),
+            ...(typeof msg.confirmKey === 'string' ? { confirmKey: msg.confirmKey } : {}),
+            ...(typeof msg.confirmRequiresAttention === 'boolean'
+              ? { confirmRequiresAttention: msg.confirmRequiresAttention }
               : {})
           })
         }
@@ -887,14 +901,17 @@ export class MacosOverlayManager {
     })
   }
 
-  interactBubble(opts: { deltaY?: number; hover?: boolean; close?: boolean } = {}): boolean {
+  interactBubble(
+    opts: { deltaY?: number; hover?: boolean; close?: boolean; expand?: boolean } = {}
+  ): boolean {
     return this.sendRaw({
       type: 'bubbleAction',
       ...(typeof opts.deltaY === 'number' && Number.isFinite(opts.deltaY)
         ? { deltaY: opts.deltaY }
         : {}),
       ...(typeof opts.hover === 'boolean' ? { hover: opts.hover } : {}),
-      ...(typeof opts.close === 'boolean' ? { close: opts.close } : {})
+      ...(typeof opts.close === 'boolean' ? { close: opts.close } : {}),
+      ...(typeof opts.expand === 'boolean' ? { expand: opts.expand } : {})
     })
   }
 
