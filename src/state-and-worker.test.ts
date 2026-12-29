@@ -1017,29 +1017,52 @@ describe('web/live2d-stage.js IdleCuteController & DafeiyuWorkingController', ()
     assert.equal(ctrl.getStatus().propsMounted, false)
     assert.equal(svgRoot.children.length, 0)
 
-    // Switch to ds-h-v3 in working -> mounts bowl + laptop and cycles coding -> eating.
+    // Switch to ds-h-v3 in working -> mounts all 4 groups (bowl, spoon, mouth rice, laptop).
     modelId = 'ds-h-v3'
     ctrl.tick()
     assert.equal(ctrl.getStatus().active, true)
     assert.equal(ctrl.getStatus().propsMounted, true)
-    assert.equal(ctrl.getStatus().phase, 'coding')
+    assert.equal(ctrl.getStatus().phase, 'eating')
     assert.ok(svgRoot.children.some((c) => c.attrs.id === 'prop-rice-bowl'))
+    assert.ok(svgRoot.children.some((c) => c.attrs.id === 'prop-feeding-spoon'))
+    assert.ok(svgRoot.children.some((c) => c.attrs.id === 'prop-mouth-rice'))
     assert.ok(svgRoot.children.some((c) => c.attrs.id === 'prop-laptop'))
 
-    // Advance into eating phase (~1800ms of 2800ms cycle).
-    for (let t = 50; t <= 1900; t += 50) {
+    const bowlEl = svgRoot.children.find((c) => c.attrs.id === 'prop-rice-bowl')!
+    const mouthRiceEl = svgRoot.children.find((c) => c.attrs.id === 'prop-mouth-rice')!
+    const parseY = (tf: string) => {
+      const m = /translate\([^,]+,\s*([-\d.]+)\)/.exec(tf || '')
+      return m ? Number(m[1]) : NaN
+    }
+
+    // Advance to first bite wide-open mouth feeding (~720ms of 4000ms cycle).
+    for (let t = 50; t <= 720; t += 50) {
       clock = t
       ctrl.tick()
     }
     assert.equal(ctrl.getStatus().phase, 'eating')
     assert.equal(ctrl.getStatus().blend, 1)
     const eatParams = paramOverlays[paramOverlays.length - 1]
-    assert.ok(eatParams && (eatParams.mouthOpenY ?? 0) > 0.1)
+    assert.ok(eatParams && (eatParams.mouthOpenY ?? 0) >= 0.75)
     assert.ok(eatParams && (eatParams.cheek ?? 0) > 0.5)
+    const huggedBowlY = parseY(bowlEl.attrs.transform)
+    assert.equal(mouthRiceEl.attrs.opacity, '1')
+
+    // Advance into urgent coding phase (~2600ms of 4000ms cycle).
+    for (let t = 750; t <= 2600; t += 50) {
+      clock = t
+      ctrl.tick()
+    }
+    assert.equal(ctrl.getStatus().phase, 'coding')
+    const codeParams = paramOverlays[paramOverlays.length - 1]
+    assert.ok(codeParams && (codeParams.eyeBallX ?? 0) > 0.4)
+    const deskBowlY = parseY(bowlEl.attrs.transform)
+    assert.ok(deskBowlY > huggedBowlY + 15)
+    assert.equal(mouthRiceEl.attrs.opacity, '1')
 
     // Leaving working smoothly fades out and unmounts props cleanly.
     state = 'idle'
-    for (let t = 1950; t <= 2250; t += 50) {
+    for (let t = 2650; t <= 2950; t += 50) {
       clock = t
       ctrl.tick()
     }
