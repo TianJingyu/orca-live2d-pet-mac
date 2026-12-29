@@ -4,6 +4,13 @@
 
 **专为 macOS（Apple Silicon / Intel）打造的 Orca 原生右侧栏 Live2D 看板娘插件 · 免下载 `.exe` / `.app` 外壳，零外网沙箱离线渲染 · Native Orca right-sidebar Live2D companion for macOS (zero native shell required).**
 
+### macOS 真机右侧栏实测效果 · Live macOS Sidebar Screenshots
+
+| 大肥鱼 `ds-h-v3`（思考状态 + `?` 气泡） | Gemini 紫发猫耳与星星 `gemini-little` |
+| :---: | :---: |
+| ![Orca macOS right sidebar rendering 大肥鱼 ds-h-v3 in thinking state](assets/screenshots/mac-sidebar-dafeiyu.png) | ![Orca macOS right sidebar rendering Gemini cat-ears Live2D model](assets/screenshots/mac-sidebar-gemini.png) |
+| Mac Studio · Retina 874×1236 · 离线沙箱 RPC 代理渲染 | Mac Studio · Retina 874×1236 · 零外网热切换渲染 |
+
 [![Live2D Pet Demo: thinking, working, waiting, done, and touch interactions](https://raw.githubusercontent.com/MurasameCyan/ccgui-plugin-live2d-pets/main/docs/media/hero.gif)](https://raw.githubusercontent.com/MurasameCyan/ccgui-plugin-live2d-pets/main/docs/media/hero.mp4)
 
 > 本仓（[`TianJingyu/orca-live2d-pet-mac`](https://github.com/TianJingyu/orca-live2d-pet-mac)）基于 MIT 开源项目 [`HorizonZoot/orca-live2d-pet`](https://github.com/HorizonZoot/orca-live2d-pet) Fork 适配而来，上游设计、台词人设、演示图与社区模型发布源致谢 [`MurasameCyan/ccgui-plugin-live2d-pets`](https://github.com/MurasameCyan/ccgui-plugin-live2d-pets)。
