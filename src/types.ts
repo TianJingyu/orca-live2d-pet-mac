@@ -1,4 +1,4 @@
-export type PetState = 'idle' | 'thinking' | 'waiting' | 'done' | 'error'
+export type PetState = 'idle' | 'working' | 'thinking' | 'waiting' | 'done' | 'error'
 export type ClickMode = 'smart' | 'always' | 'never'
 export type TargetMode = 'workspace' | 'bot' | 'session'
 export type BadgeVisibility = 'off' | 'hover' | 'always'
@@ -8,10 +8,14 @@ export type MacosDisplayMode = 'desktop-all' | 'desktop-orca'
 export type DemoStateCommand =
   | 'thinking'
   | 'working'
+  | 'sing'
   | 'waiting'
   | 'done'
   | 'confirm'
   | 'reply'
+  | 'playful'
+  | 'cute'
+  | 'roll'
   | 'clear'
 export type PanelBackgroundMode = 'theme' | 'stage'
 export type ModelCategory = 'community' | 'official' | 'custom'
@@ -107,6 +111,7 @@ export interface BotInfo {
   workspaceId: string
   sessionId: string
   state: PetState
+  activeWorkerCount: number
   needsConfirmation: boolean
   confirmationPrompt: string
   lastReply: string
@@ -172,6 +177,7 @@ export interface SidebarStatePayload {
   data_root: string
   sessions: SessionSummary[]
   bots: BotInfo[]
+  active_worker_count: number
   needs_confirmation: boolean
   confirmation_prompt: string
   bot_message: BotBubbleMessage | null
@@ -193,7 +199,7 @@ export interface ModelAssetChunkResult {
   dataBase64: string
 }
 
-export const DONE_HOLD_MS = 3500
+export const DONE_HOLD_MS = 4000
 export const UNASSIGNED_WS = '__unassigned__'
 export const DEFAULT_RELEASE_REPO = 'HorizonZoot/orca-live2d-pet'
 export const UPSTREAM_MODELS_REPO = 'MurasameCyan/ccgui-plugin-live2d-pets'
@@ -202,9 +208,10 @@ export const VIRTUAL_MODEL_ORIGIN = 'https://pet-model.orca.local'
 export const STATE_PRIORITY: Readonly<Record<PetState, number>> = {
   idle: 0,
   done: 1,
-  thinking: 2,
-  error: 3,
-  waiting: 4
+  working: 2,
+  thinking: 3,
+  error: 4,
+  waiting: 5
 }
 
 export const VALID_PERSONAS: ReadonlySet<string> = new Set([

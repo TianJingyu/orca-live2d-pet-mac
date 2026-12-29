@@ -21,6 +21,8 @@ final class OverlayController: NSObject, NSApplicationDelegate, WKNavigationDele
     private var lastMouseLoc: NSPoint = NSPoint(x: -99999, y: -99999)
     private var lastGazePushAt: TimeInterval = 0
     private var lastHitState = false
+    private var interactiveBubbleRect: NSRect? = nil
+    private var bubbleHovered = false
 
     private var pointerTimer: Timer?
     private var pageReady = false
@@ -154,6 +156,12 @@ final class OverlayController: NSObject, NSApplicationDelegate, WKNavigationDele
             if dragging {
                 self.panel.ignoresMouseEvents = false
             }
+            if self.pageReady {
+                self.webView.evaluateJavaScript(
+                    "window.__setPetDragging && window.__setPetDragging(\(dragging ? "true" : "false"));",
+                    completionHandler: nil
+                )
+            }
         }
         webView.onDragMove = { [weak self] desiredOrigin in
             self?.movePanelClamped(to: desiredOrigin)
@@ -172,6 +180,17 @@ final class OverlayController: NSObject, NSApplicationDelegate, WKNavigationDele
             guard let self else { return }
             let nextPct = Int((self.zoom * 100.0).rounded()) + step * 10
             self.setZoomPct(nextPct, notifyWorker: true)
+        }
+        webView.isPointInInteractiveBubble = { [weak self] pt in
+            guard let rect = self?.interactiveBubbleRect else { return false }
+            return rect.contains(pt)
+        }
+        webView.onBubbleScroll = { [weak self] in
+            guard let self, self.pageReady else { return }
+            self.webView.evaluateJavaScript(
+                "window.__onBubbleUserScroll && window.__onBubbleUserScroll();",
+                completionHandler: nil
+            )
         }
 
         contentView.addSubview(webView)
@@ -291,6 +310,22 @@ final class OverlayController: NSObject, NSApplicationDelegate, WKNavigationDele
         let mouse = NSEvent.mouseLocation
         let frame = panel.frame
         let inside = frame.contains(mouse)
+        let cssPt = NSPoint(x: mouse.x - frame.minX, y: frame.maxY - mouse.y)
+        let insideBubble = inside && (interactiveBubbleRect?.contains(cssPt) == true)
+        if insideBubble != bubbleHovered {
+            bubbleHovered = insideBubble
+            webView.evaluateJavaScript(
+                "window.__setBubbleHovered && window.__setBubbleHovered(\(insideBubble ? "true" : "false"));",
+                completionHandler: nil
+            )
+        }
+        if insideBubble {
+            if panel.ignoresMouseEvents {
+                panel.ignoresMouseEvents = false
+            }
+            lastHitState = true
+        }
+
         let moved = abs(mouse.x - lastMouseLoc.x) > 0.5 || abs(mouse.y - lastMouseLoc.y) > 0.5
         let now = ProcessInfo.processInfo.systemUptime
 
@@ -372,7 +407,7 @@ final class OverlayController: NSObject, NSApplicationDelegate, WKNavigationDele
 
         let vf = targetScreen.visibleFrame
         // Allow slight negative padding margin on edges so transparent canvas margins don't leave a gap.
-        let marginX = min(size.width * 0.28, 90.0)
+        let marginX = min(size.width * 0.20, 80.0)
         let minX = vf.minX - marginX
         let maxX = vf.maxX - size.width + marginX
         let minY = vf.minY - 8.0
@@ -447,6 +482,9 @@ final class OverlayController: NSObject, NSApplicationDelegate, WKNavigationDele
     private func presentContextMenu(with event: NSEvent) {
         isMenuOpen = true
         panel.ignoresMouseEvents = false
+        if pageReady {
+            webView.evaluateJavaScript("window.__setPetMenuOpen && window.__setPetMenuOpen(true);", completionHandler: nil)
+        }
         let menu = ContextMenuBuilder.buildMenu(
             currentMode: mode,
             currentTargetMode: currentTargetMode,
@@ -460,6 +498,9 @@ final class OverlayController: NSObject, NSApplicationDelegate, WKNavigationDele
         )
         NSMenu.popUpContextMenu(menu, with: event, for: webView)
         isMenuOpen = false
+        if pageReady {
+            webView.evaluateJavaScript("window.__setPetMenuOpen && window.__setPetMenuOpen(false);", completionHandler: nil)
+        }
         if mode == .desktopOrca {
             applyVisibility(computeDesiredVisibility(), force: false)
         }
@@ -607,6 +648,22 @@ final class OverlayController: NSObject, NSApplicationDelegate, WKNavigationDele
             let botName = msg["botName"] as? String
             triggerDemoState(state, text: text, botName: botName)
 
+        case "bubbleAction":
+            guard pageReady else { break }
+            var payload: [String: Any] = [:]
+            if let dy = msg["deltaY"] as? Double { payload["deltaY"] = dy }
+            else if let dyi = msg["deltaY"] as? Int { payload["deltaY"] = Double(dyi) }
+            if let hv = msg["hover"] as? Bool { payload["hover"] = hv }
+            if let cl = msg["close"] as? Bool { payload["close"] = cl }
+            if let data = try? JSONSerialization.data(withJSONObject: payload),
+               let json = String(data: data, encoding: .utf8)
+            {
+                webView.evaluateJavaScript(
+                    "window.__macBubbleAction && window.__macBubbleAction(\(json));",
+                    completionHandler: nil
+                )
+            }
+
         case "probeHit":
             let reqId = (msg["requestId"] as? String) ?? ""
             let lx = (msg["lx"] as? Double) ?? 0.5
@@ -667,6 +724,21 @@ final class OverlayController: NSObject, NSApplicationDelegate, WKNavigationDele
                     if let bv = dict["bubbleVisible"] as? Bool { payload["bubbleVisible"] = bv }
                     if let bt = dict["bubbleText"] as? String { payload["bubbleText"] = bt }
                     if let bk = dict["bubbleKind"] as? String { payload["bubbleKind"] = bk }
+                    if let sh = dict["bubbleScrollHeight"] as? Double { payload["bubbleScrollHeight"] = sh }
+                    if let ch = dict["bubbleClientHeight"] as? Double { payload["bubbleClientHeight"] = ch }
+                    if let st = dict["bubbleScrollTop"] as? Double { payload["bubbleScrollTop"] = st }
+                    if let ho = dict["bubbleHasOverflow"] as? Bool { payload["bubbleHasOverflow"] = ho }
+                    if let bp = dict["bubbleAutoHidePaused"] as? Bool { payload["bubbleAutoHidePaused"] = bp }
+                    if let bh = dict["bubbleHovered"] as? Bool { payload["bubbleHovered"] = bh }
+                    if let br = dict["bubbleRect"] { payload["bubbleRect"] = br }
+                    if let ic = dict["idleCuteActive"] as? Bool { payload["idleCuteActive"] = ic }
+                    if let ia = dict["idleCuteAct"] as? String { payload["idleCuteAct"] = ia }
+                    if let icn = dict["idleCuteCount"] as? Int { payload["idleCuteCount"] = icn }
+                    if let rot = dict["modelRotationDeg"] as? Double { payload["modelRotationDeg"] = rot }
+                    if let wa = dict["workingAnimActive"] as? Bool { payload["workingAnimActive"] = wa }
+                    if let wp = dict["workingPhase"] as? String { payload["workingPhase"] = wp }
+                    if let wm = dict["workingPropsMounted"] as? Bool { payload["workingPropsMounted"] = wm }
+                    if let aw = dict["activeWorkerCount"] as? Int { payload["activeWorkerCount"] = aw }
                 }
                 self.ipc?.send(payload)
             }
@@ -790,6 +862,32 @@ final class OverlayController: NSObject, NSApplicationDelegate, WKNavigationDele
                 "sessionId": (body["sessionId"] as? String) ?? "",
                 "botName": (body["botName"] as? String) ?? "",
             ])
+
+        case "bubbleBounds":
+            let visible = (body["visible"] as? Bool) ?? false
+            if visible,
+               let x = body["x"] as? Double,
+               let y = body["y"] as? Double,
+               let w = body["w"] as? Double,
+               let h = body["h"] as? Double,
+               w > 0, h > 0
+            {
+                let rect = NSRect(x: x, y: y, width: w, height: h)
+                interactiveBubbleRect = rect
+                let mouse = NSEvent.mouseLocation
+                let frame = panel.frame
+                let cssPt = NSPoint(x: mouse.x - frame.minX, y: frame.maxY - mouse.y)
+                if frame.contains(mouse) && rect.contains(cssPt) {
+                    bubbleHovered = true
+                    panel.ignoresMouseEvents = false
+                    lastHitState = true
+                }
+            } else {
+                interactiveBubbleRect = nil
+                if bubbleHovered {
+                    bubbleHovered = false
+                }
+            }
 
         case "ready":
             emitReady()

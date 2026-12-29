@@ -9,6 +9,9 @@
   />
   <title>Orca Live2D Pet Overlay (macOS)</title>
   <style>
+    :root {
+      --pet-zoom: 1;
+    }
     * {
       box-sizing: border-box;
     }
@@ -32,28 +35,41 @@
       background: transparent !important;
     }
     #stage {
+      position: relative;
       display: block;
       width: 100%;
       height: 100%;
       background: transparent !important;
+      z-index: 2;
+    }
+    #props-stage {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      overflow: visible;
+      opacity: 0;
+      display: none;
+      z-index: 6;
     }
     #bubble {
       position: absolute;
-      top: 10px;
+      top: 14px;
       left: 50%;
       transform: translateX(-50%) translateY(-4px);
-      max-width: calc(100% - 18px);
+      max-width: calc(100% - 28px);
       min-width: 96px;
       padding: 7px 13px;
       border-radius: 14px;
-      background: rgba(20, 24, 36, 0.84);
+      background: rgba(20, 24, 36, 0.88);
       color: rgba(248, 250, 255, 0.96);
       border: 1px solid rgba(255, 255, 255, 0.16);
-      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.32);
-      -webkit-backdrop-filter: blur(12px);
-      backdrop-filter: blur(12px);
-      font-size: 12px;
-      line-height: 1.44;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
+      -webkit-backdrop-filter: blur(14px);
+      backdrop-filter: blur(14px);
+      font-size: 12.5px;
+      line-height: 1.48;
       text-align: center;
       white-space: normal;
       word-break: break-word;
@@ -65,7 +81,7 @@
     #bubble::after {
       content: "";
       position: absolute;
-      bottom: -6px;
+      bottom: -5px;
       left: 50%;
       transform: translateX(-50%) rotate(45deg);
       width: 10px;
@@ -74,67 +90,143 @@
       border-right: 1px solid rgba(255, 255, 255, 0.14);
       border-bottom: 1px solid rgba(255, 255, 255, 0.14);
       pointer-events: none;
+      z-index: -1;
     }
     #bubble.visible {
       opacity: 1;
       transform: translateX(-50%) translateY(0);
     }
     #bubble.interactive {
-      cursor: pointer;
+      pointer-events: auto;
+      cursor: default;
     }
     #bubble.lyric {
       border-color: rgba(129, 140, 248, 0.56);
-      background: rgba(24, 24, 44, 0.86);
+      background: rgba(24, 24, 44, 0.88);
       font-weight: 500;
     }
     #bubble.bot-status {
       min-width: auto;
-      padding: 4px 10px;
+      padding: 4px 11px;
       border-radius: 999px;
-      font-size: 11px;
+      font-size: 11.5px;
       font-weight: 500;
-      color: rgba(224, 231, 255, 0.94);
-      background: rgba(20, 24, 38, 0.78);
-      border-color: rgba(129, 140, 248, 0.42);
+      color: rgba(224, 231, 255, 0.95);
+      background: rgba(20, 24, 38, 0.82);
+      border-color: rgba(129, 140, 248, 0.45);
       pointer-events: none;
+    }
+    #bubble.bot-status.working {
+      color: rgba(224, 242, 254, 0.96);
+      border-color: rgba(56, 189, 248, 0.56);
+      background: rgba(15, 28, 50, 0.84);
     }
     #bubble.bot-status::after {
       display: none;
     }
-    #bubble.bot-reply {
+    #bubble.bot-reply,
+    #bubble.bot-confirm {
+      display: flex;
+      flex-direction: column;
       text-align: left;
-      width: calc(100% - 22px);
-      padding: 8px 12px;
-      background: rgba(20, 26, 44, 0.88);
-      border-color: rgba(129, 140, 248, 0.48);
+      width: min(calc(100% - 28px), calc(392px * var(--pet-zoom, 1)));
+      padding: 0;
+      border-radius: 16px;
+      overflow: visible;
+    }
+    #bubble.bot-reply {
+      background: rgba(18, 24, 42, 0.92);
+      border-color: rgba(129, 140, 248, 0.52);
     }
     #bubble.bot-reply::after {
-      border-right-color: rgba(129, 140, 248, 0.45);
-      border-bottom-color: rgba(129, 140, 248, 0.45);
+      border-right-color: rgba(129, 140, 248, 0.48);
+      border-bottom-color: rgba(129, 140, 248, 0.48);
     }
     #bubble.bot-confirm {
-      text-align: left;
-      width: calc(100% - 20px);
-      padding: 9px 12px;
-      background: rgba(48, 30, 12, 0.92);
-      border-color: rgba(251, 191, 36, 0.78);
-      box-shadow: 0 8px 26px rgba(245, 158, 11, 0.28);
+      background: rgba(48, 30, 12, 0.94);
+      border-color: rgba(251, 191, 36, 0.82);
+      box-shadow: 0 10px 30px rgba(245, 158, 11, 0.30);
     }
     #bubble.bot-confirm::after {
-      border-right-color: rgba(251, 191, 36, 0.72);
-      border-bottom-color: rgba(251, 191, 36, 0.72);
+      border-right-color: rgba(251, 191, 36, 0.78);
+      border-bottom-color: rgba(251, 191, 36, 0.78);
     }
     .b-header {
       display: flex;
       align-items: center;
-      gap: 6px;
-      font-size: 11px;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px 7px 14px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+      font-size: 11.5px;
       font-weight: 600;
-      margin-bottom: 3px;
       color: #c7d2fe;
+      flex-shrink: 0;
     }
     #bubble.bot-confirm .b-header {
       color: #fde68a;
+      border-bottom-color: rgba(251, 191, 36, 0.22);
+    }
+    .b-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .b-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+    .b-action-btn {
+      appearance: none;
+      border: 1px solid rgba(129, 140, 248, 0.48);
+      border-radius: 999px;
+      padding: 2px 9px;
+      background: rgba(99, 102, 241, 0.22);
+      color: #e0e7ff;
+      font-family: inherit;
+      font-size: 10.5px;
+      font-weight: 600;
+      line-height: 1.4;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .b-action-btn:hover {
+      background: rgba(99, 102, 241, 0.36);
+      border-color: rgba(165, 180, 252, 0.78);
+    }
+    #bubble.bot-confirm .b-action-btn {
+      background: rgba(251, 191, 36, 0.24);
+      border-color: rgba(251, 191, 36, 0.56);
+      color: #fef08a;
+    }
+    #bubble.bot-confirm .b-action-btn:hover {
+      background: rgba(251, 191, 36, 0.38);
+    }
+    .b-close-btn {
+      appearance: none;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 50%;
+      width: 20px;
+      height: 20px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(255, 255, 255, 0.08);
+      color: rgba(241, 245, 249, 0.85);
+      font-size: 13px;
+      line-height: 1;
+      cursor: pointer;
+    }
+    .b-close-btn:hover {
+      background: rgba(255, 255, 255, 0.20);
+      color: #ffffff;
     }
     .b-dot {
       width: 7px;
@@ -149,26 +241,60 @@
       0%, 100% { opacity: 1; transform: scale(1); }
       50% { opacity: 0.45; transform: scale(0.85); }
     }
-    .b-body {
-      font-size: 11.5px;
-      line-height: 1.42;
-      color: rgba(248, 250, 255, 0.96);
-      display: -webkit-box;
-      -webkit-line-clamp: 4;
-      -webkit-box-orient: vertical;
+    .b-body-wrap {
+      position: relative;
       overflow: hidden;
+      border-bottom-left-radius: 15px;
+      border-bottom-right-radius: 15px;
     }
-    .b-cta {
-      margin-top: 5px;
-      display: inline-flex;
-      align-items: center;
-      padding: 2px 8px;
+    .bubble-body {
+      max-height: clamp(135px, calc(200px * var(--pet-zoom, 1)), 280px);
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      padding: 10px 16px 22px 14px;
+      font-size: clamp(13px, calc(13.5px * var(--pet-zoom, 1)), 15px);
+      line-height: 1.55;
+      color: rgba(248, 250, 255, 0.96);
+      white-space: pre-wrap;
+      word-break: break-word;
+      user-select: text;
+      -webkit-user-select: text;
+      text-align: left;
+    }
+    .bubble-body::-webkit-scrollbar {
+      width: 5px;
+    }
+    .bubble-body::-webkit-scrollbar-track {
+      background: transparent;
+      margin: 4px 0;
+    }
+    .bubble-body::-webkit-scrollbar-thumb {
+      background: rgba(165, 180, 252, 0.34);
       border-radius: 999px;
-      font-size: 10.5px;
-      font-weight: 600;
-      background: rgba(251, 191, 36, 0.22);
-      color: #fef08a;
-      border: 1px solid rgba(251, 191, 36, 0.45);
+    }
+    .bubble-body::-webkit-scrollbar-thumb:hover {
+      background: rgba(165, 180, 252, 0.56);
+    }
+    #bubble.bot-confirm .bubble-body::-webkit-scrollbar-thumb {
+      background: rgba(251, 191, 36, 0.38);
+    }
+    .b-fade-hint {
+      position: absolute;
+      left: 1px;
+      right: 6px;
+      bottom: 1px;
+      height: 36px;
+      background: linear-gradient(180deg, rgba(18, 24, 42, 0) 0%, rgba(18, 24, 42, 0.96) 98%);
+      border-bottom-left-radius: 14px;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.16s ease;
+    }
+    #bubble.bot-confirm .b-fade-hint {
+      background: linear-gradient(180deg, rgba(48, 30, 12, 0) 0%, rgba(48, 30, 12, 0.94) 95%);
+    }
+    #bubble.has-overflow .b-fade-hint {
+      opacity: 1;
     }
     #zoom-tip {
       position: absolute;
@@ -235,6 +361,7 @@
   <div id="root">
     <div id="bubble" role="status" aria-live="polite"></div>
     <canvas id="stage"></canvas>
+    <svg id="props-stage" aria-hidden="true"></svg>
     <div id="zoom-tip">100%</div>
     <div id="fallback-card" role="alert">
       <div class="fb-title">未检测到 Live2D 模型资源</div>

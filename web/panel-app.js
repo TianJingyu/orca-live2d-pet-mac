@@ -5,10 +5,13 @@
     WebGLRecoveryGuard,
     MotionDirector,
     Live2DStage,
+    IdleCuteController,
+    DafeiyuWorkingController,
   } = window.Live2DPet;
 
   const STATE_MOTION_MAP = {
     idle: ["Idle"],
+    working: ["Working", "Thinking", "Idle"],
     thinking: ["Thinking", "Idle"],
     waiting: ["Waiting", "Idle"],
     done: ["Done", "Idle"],
@@ -24,18 +27,24 @@
 
   const STATE_LABELS = {
     idle: "待机中",
+    working: "工作中",
     thinking: "思考中",
     waiting: "等待你",
     done: "已完成",
     error: "出错了",
   };
 
+  const REPLY_DEFAULT_TTL_MS = 28000;
+  const BUBBLE_RESUME_DELAY_MS = 5000;
+
   class SidebarPetApp {
     constructor() {
       this.orca = window.orca;
       this.canvas = document.getElementById("stage");
+      this.propsSvgEl = document.getElementById("props-stage");
       this.stageWrap = document.getElementById("stage-wrap");
       this.bubbleEl = document.getElementById("bubble");
+      this.bubbleBodyEl = null;
       this.zoomTipEl = document.getElementById("zoom-tip");
       this.statusDotEl = document.getElementById("status-dot");
       this.targetLabelEl = document.getElementById("target-label");
@@ -60,6 +69,7 @@
       this.dcMetaEl = document.getElementById("dc-meta");
       this.dcBotMsgEl = document.getElementById("dc-bot-msg");
       this.btnDcResetPos = document.getElementById("btn-dc-reset-pos");
+      this.btnDcPlayful = document.getElementById("btn-dc-playful");
       this.displayModeRowEl = document.getElementById("display-mode-row");
 
       this.selectModel = document.getElementById("select-model");
@@ -76,6 +86,7 @@
       this.btnFps = document.getElementById("btn-fps");
       this.btnBg = document.getElementById("btn-bg");
       this.btnSing = document.getElementById("btn-sing");
+      this.btnPlayful = document.getElementById("btn-playful");
 
       this.personas = new PersonaCatalog("healing");
       this.bridge = {
@@ -117,6 +128,8 @@
 
       this.isActive = true;
       this.bubbleTimer = 0;
+      this.bubbleScrollTimer = 0;
+      this.bubbleHovered = false;
       this.bubbleLyric = false;
       this.zoomTipTimer = 0;
       this.stageTimers = [];
@@ -135,6 +148,7 @@
       this.lastState = null;
       this.targetMode = "workspace";
       this.pinnedBotName = "";
+      this.activeWorkerCount = 0;
       this.activeBotMsg = null;
       this.bubbleKind = "";
       this.lastTargetKey = "";
@@ -160,6 +174,26 @@
         zoomPct: 100,
         toolbarCollapsed: false,
       };
+
+      this.idleCute = IdleCuteController
+        ? new IdleCuteController(this.stage, this.director, {
+            getState: () => this.lastState || "idle",
+            isVisible: () => this.isActive && !this.isDesktopFloatingMode(),
+            isDragging: () => false,
+            isMenuOpen: () => false,
+            getSuppressUntil: () => this.suppressFocusUntil,
+          })
+        : null;
+
+      this.dafeiyuWorking = DafeiyuWorkingController
+        ? new DafeiyuWorkingController(this.stage, this.propsSvgEl, {
+            getModelId: () => this.currentModelId,
+            getState: () => this.lastState || "idle",
+            isVisible: () => this.isActive && !this.isDesktopFloatingMode(),
+            isDragging: () => false,
+            isSuppressed: () => Boolean(this.idleCute?.isActive()),
+          })
+        : null;
     }
 
     isBotFollowMode() {
@@ -178,21 +212,26 @@
         return;
       }
       const botLabel = this.pinnedBotName ? this.pinnedBotName : "Bot";
+      const workerSuffix = this.activeWorkerCount > 1 ? ` (${this.activeWorkerCount})` : "";
       const text =
         state === "thinking"
           ? `${botLabel} · 思考中…`
-          : state === "error"
-            ? `${botLabel} · 执行异常`
-            : "";
+          : state === "working"
+            ? `${botLabel} · 工作中${workerSuffix}…`
+            : state === "error"
+              ? `${botLabel} · 执行异常`
+              : "";
       if (!text) {
         if (this.bubbleKind === "status") this.hideBubble();
         return;
       }
       this.bubbleLyric = false;
       this.activeBotMsg = null;
+      this.bubbleBodyEl = null;
       this.bubbleKind = "status";
       this.bubbleEl.textContent = text;
-      this.bubbleEl.classList.remove("lyric", "bot-reply", "bot-confirm");
+      this.bubbleEl.classList.remove("lyric", "bot-reply", "bot-confirm", "has-overflow");
+      this.bubbleEl.classList.toggle("working", state === "working");
       this.bubbleEl.classList.add("visible", "bot-status");
       if (this.bubbleTimer) {
         clearTimeout(this.bubbleTimer);
@@ -200,35 +239,89 @@
       }
     }
 
-    showBotBubble(msg, durationMs = 12000) {
-      if (!msg || !msg.text) return;
-      this.bubbleLyric = false;
-      this.activeBotMsg = msg;
-      this.bubbleKind = msg.kind === "confirm" ? "confirm" : "reply";
-      this.bubbleEl.textContent = "";
-      const header = document.createElement("div");
-      header.className = "b-header";
-      header.textContent = msg.kind === "confirm"
-        ? `⚠ 需要确认 · ${msg.botName || "Bot"}`
-        : `💬 ${msg.botName || "Bot"} 回复`;
-      this.bubbleEl.appendChild(header);
-      const body = document.createElement("div");
-      body.className = "b-body";
-      body.textContent = msg.text;
-      this.bubbleEl.appendChild(body);
-      this.bubbleEl.classList.remove("lyric", "bot-reply", "bot-confirm", "bot-status");
-      this.bubbleEl.classList.add("visible", msg.kind === "confirm" ? "bot-confirm" : "bot-reply");
+    updateBubbleOverflow() {
+      const body = this.bubbleBodyEl;
+      if (!body) {
+        this.bubbleEl.classList.remove("has-overflow");
+        return;
+      }
+      const hasOverflow =
+        body.scrollHeight > body.clientHeight + 2 &&
+        body.scrollTop + body.clientHeight < body.scrollHeight - 4;
+      this.bubbleEl.classList.toggle("has-overflow", hasOverflow);
+    }
+
+    clearBubbleTimers() {
       if (this.bubbleTimer) {
         clearTimeout(this.bubbleTimer);
         this.bubbleTimer = 0;
       }
+      if (this.bubbleScrollTimer) {
+        clearTimeout(this.bubbleScrollTimer);
+        this.bubbleScrollTimer = 0;
+      }
+    }
+
+    showBotBubble(msg, durationMs = REPLY_DEFAULT_TTL_MS) {
+      if (!msg || !msg.text) return;
+      this.clearBubbleTimers();
+      this.bubbleLyric = false;
+      this.bubbleHovered = false;
+      this.activeBotMsg = msg;
+      this.bubbleKind = msg.kind === "confirm" ? "confirm" : "reply";
+      this.bubbleEl.textContent = "";
+
+      const header = document.createElement("div");
+      header.className = "b-header";
+      const title = document.createElement("span");
+      title.textContent = msg.kind === "confirm"
+        ? `⚠ 需要确认 · ${msg.botName || "Bot"}`
+        : `💬 ${msg.botName || "Bot"} 回复`;
+      header.appendChild(title);
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "b-close-btn";
+      closeBtn.textContent = "×";
+      closeBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.hideBubble();
+      });
+      header.appendChild(closeBtn);
+      this.bubbleEl.appendChild(header);
+
+      const bodyWrap = document.createElement("div");
+      bodyWrap.className = "b-body-wrap";
+      const body = document.createElement("div");
+      body.className = "bubble-body";
+      body.textContent = msg.text;
+      body.addEventListener("scroll", () => {
+        this.updateBubbleOverflow();
+        if (this.activeBotMsg?.kind === "confirm") return;
+        this.clearBubbleTimers();
+        if (!this.bubbleHovered) {
+          this.bubbleScrollTimer = setTimeout(() => {
+            this.bubbleScrollTimer = 0;
+            if (!this.bubbleHovered && this.activeBotMsg?.kind === "reply") {
+              this.bubbleTimer = setTimeout(() => this.hideBubble(), BUBBLE_RESUME_DELAY_MS);
+            }
+          }, 600);
+        }
+      });
+      bodyWrap.appendChild(body);
+      const fadeHint = document.createElement("div");
+      fadeHint.className = "b-fade-hint";
+      bodyWrap.appendChild(fadeHint);
+      this.bubbleEl.appendChild(bodyWrap);
+      this.bubbleBodyEl = body;
+
+      this.bubbleEl.classList.remove("lyric", "bot-reply", "bot-confirm", "bot-status", "working");
+      this.bubbleEl.classList.add("visible", msg.kind === "confirm" ? "bot-confirm" : "bot-reply");
+      setTimeout(() => this.updateBubbleOverflow(), 20);
+
       const ttl = msg.kind === "confirm" ? 0 : durationMs;
       if (ttl > 0) {
         this.bubbleTimer = setTimeout(() => {
-          this.bubbleTimer = 0;
-          this.activeBotMsg = null;
-          this.bubbleKind = "";
-          this.bubbleEl.classList.remove("visible", "bot-reply", "bot-confirm");
+          this.hideBubble();
         }, ttl);
       }
     }
@@ -251,6 +344,8 @@
         this.hideBubble();
         this.isActive = false;
         this.director.pauseScript();
+        this.idleCute?.interrupt(0);
+        this.dafeiyuWorking?.forceClear();
         this.stage.syncTickers(false, this.settings.maxFps);
 
         const ov = payload.overlay_status || {};
@@ -303,14 +398,21 @@
     }
 
     hideBubble() {
-      if (this.bubbleTimer) {
-        clearTimeout(this.bubbleTimer);
-        this.bubbleTimer = 0;
-      }
+      this.clearBubbleTimers();
       this.bubbleLyric = false;
+      this.bubbleHovered = false;
       this.activeBotMsg = null;
+      this.bubbleBodyEl = null;
       this.bubbleKind = "";
-      this.bubbleEl.classList.remove("visible", "lyric", "bot-reply", "bot-confirm", "bot-status");
+      this.bubbleEl.classList.remove(
+        "visible",
+        "lyric",
+        "bot-reply",
+        "bot-confirm",
+        "bot-status",
+        "working",
+        "has-overflow"
+      );
     }
 
     showBubble(text, durationMs = 3200, { isLyric = false } = {}) {
@@ -436,6 +538,28 @@
     enterStateBehavior(state) {
       this.clearThinkingTimers();
       this.director.clearScript();
+      if (state !== "idle") {
+        this.idleCute?.interrupt(180);
+      }
+
+      if (state === "working") {
+        if (this.bubbleKind === "chatter" || this.bubbleKind === "lyric") {
+          this.hideBubble();
+        }
+        this.showBotStatusPill("working");
+        if (this.currentModelId === "ds-h-v3") {
+          void this.director.startGroup(["Idle"], { kind: "state", slot: "working" });
+        } else {
+          void this.director.startGroup(STATE_MOTION_MAP.working, {
+            kind: "state",
+            slot: "working",
+          });
+        }
+        this.dafeiyuWorking?.tick();
+        this.idleCute?.syncEligibility();
+        return;
+      }
+      this.dafeiyuWorking?.tick();
 
       if (this.isBotFollowMode()) {
         if (this.bubbleKind === "chatter" || this.bubbleKind === "lyric") {
@@ -450,6 +574,7 @@
           kind: "state",
           slot: state,
         });
+        this.idleCute?.syncEligibility();
         return;
       }
 
@@ -504,14 +629,17 @@
         return;
       }
 
-      const pool = this.personas.getStatePool(state, 0);
-      if (pool) {
-        this.showBubble(this.personas.pickLine(pool), 3500);
+      if (state !== "idle") {
+        const pool = this.personas.getStatePool(state, 0);
+        if (pool) {
+          this.showBubble(this.personas.pickLine(pool), 3500);
+        }
       }
       void this.director.startGroup(STATE_MOTION_MAP[state] || ["Idle"], {
         kind: "state",
         slot: state,
       });
+      this.idleCute?.syncEligibility();
     }
 
     handleMotionFinished(req) {
@@ -812,6 +940,10 @@
       if (typeof payload.pinned_bot_name === "string") {
         this.pinnedBotName = payload.pinned_bot_name;
       }
+      const prevWorkerCount = this.activeWorkerCount;
+      if (typeof payload.active_worker_count === "number" && Number.isFinite(payload.active_worker_count)) {
+        this.activeWorkerCount = Math.max(0, Math.round(payload.active_worker_count));
+      }
       const switchedTargetMode =
         this.targetMode !== prevTargetMode || this.pinnedBotName !== prevBotName;
       if (switchedTargetMode && this.targetMode === "bot") {
@@ -893,6 +1025,8 @@
       if (state !== this.lastState || (switchedTargetMode && this.isBotFollowMode())) {
         this.lastState = state;
         this.enterStateBehavior(state);
+      } else if (state === "working" && prevWorkerCount !== this.activeWorkerCount) {
+        this.showBotStatusPill("working");
       } else {
         if (
           !this.isBotFollowMode() &&
@@ -938,14 +1072,19 @@
       const bm = payload.bot_message;
       if (bm && bm.id && bm.id !== this.lastBotMsgId) {
         this.lastBotMsgId = bm.id;
-        this.showBotBubble(bm, bm.kind === "confirm" ? 0 : 12000);
+        this.showBotBubble(bm, bm.kind === "confirm" ? 0 : REPLY_DEFAULT_TTL_MS);
       } else if (!bm && this.activeBotMsg?.kind === "confirm") {
         this.lastBotMsgId = "";
         this.hideBubble();
-        if (this.isBotFollowMode() && (state === "thinking" || state === "error")) {
+        if (
+          this.isBotFollowMode() &&
+          (state === "thinking" || state === "working" || state === "error")
+        ) {
           this.showBotStatusPill(state);
         }
       }
+      this.idleCute?.syncEligibility();
+      this.dafeiyuWorking?.tick();
     }
 
     async saveZoomPct(nextPct) {
@@ -980,6 +1119,38 @@
           } catch {}
         });
       }
+
+      if (this.btnDcPlayful) {
+        this.btnDcPlayful.addEventListener("click", async () => {
+          try {
+            await this.orca.plugin.request("pet.triggerDemo", { state: "playful" });
+          } catch {}
+        });
+      }
+
+      if (this.btnPlayful) {
+        this.btnPlayful.addEventListener("click", () => {
+          if (this.isDesktopFloatingMode()) {
+            void this.orca.plugin.request("pet.triggerDemo", { state: "playful" }).catch(() => {});
+          } else {
+            this.idleCute?.triggerNow("auto");
+          }
+        });
+      }
+
+      this.bubbleEl.addEventListener("mouseenter", () => {
+        this.bubbleHovered = true;
+        if (this.activeBotMsg?.kind === "reply") {
+          this.clearBubbleTimers();
+        }
+      });
+      this.bubbleEl.addEventListener("mouseleave", () => {
+        this.bubbleHovered = false;
+        if (this.activeBotMsg?.kind === "reply") {
+          this.clearBubbleTimers();
+          this.bubbleTimer = setTimeout(() => this.hideBubble(), BUBBLE_RESUME_DELAY_MS);
+        }
+      });
 
       for (const btn of document.querySelectorAll(".dc-demo-btn")) {
         btn.addEventListener("click", async () => {
@@ -1158,6 +1329,7 @@
       // Four-zone tap interaction
       this.canvas.addEventListener("pointerup", (e) => {
         if (e.button !== 0 || !this.stage.isReady) return;
+        this.idleCute?.interrupt(180);
         const rect = this.canvas.getBoundingClientRect();
         const part = this.stage.classifyTap(e.clientX - rect.left, e.clientY - rect.top);
         if (!this.isBotFollowMode()) {
@@ -1216,9 +1388,13 @@
               this.director.pauseScript();
               return;
             }
+            this.idleCute?.tick();
+            this.dafeiyuWorking?.tick();
             if (
               this.hasGaze &&
               !this.director.focusSuppressed &&
+              !this.idleCute?.isActive() &&
+              !this.dafeiyuWorking?.isActive() &&
               Date.now() >= this.suppressFocusUntil
             ) {
               this.stage.applyGaze(this.gazeX, this.gazeY);
@@ -1227,7 +1403,9 @@
           },
           {
             retina: true,
-            bottomPadding: 6,
+            bottomPadding: 8,
+            fitWidthRatio: 0.78,
+            fitHeightRatio: 0.68,
             getViewportSize: () => {
               const rect = this.stageWrap.getBoundingClientRect();
               return {

@@ -81,6 +81,21 @@ export interface OverlayHealthResult extends MacosOverlayStatusSnapshot {
   bubbleVisible?: boolean
   bubbleText?: string
   bubbleKind?: string
+  bubbleScrollHeight?: number
+  bubbleClientHeight?: number
+  bubbleScrollTop?: number
+  bubbleHasOverflow?: boolean
+  bubbleAutoHidePaused?: boolean
+  bubbleHovered?: boolean
+  bubbleRect?: { x: number; y: number; w: number; h: number } | null
+  idleCuteActive?: boolean
+  idleCuteAct?: string
+  idleCuteCount?: number
+  modelRotationDeg?: number
+  workingAnimActive?: boolean
+  workingPhase?: string
+  workingPropsMounted?: boolean
+  activeWorkerCount?: number
 }
 
 export interface OverlayProbeHitResult {
@@ -742,7 +757,62 @@ export class MacosOverlayManager {
             ...(typeof msg.pinnedBotName === 'string' ? { pinnedBotName: msg.pinnedBotName } : {}),
             ...(typeof msg.bubbleVisible === 'boolean' ? { bubbleVisible: msg.bubbleVisible } : {}),
             ...(typeof msg.bubbleText === 'string' ? { bubbleText: msg.bubbleText } : {}),
-            ...(typeof msg.bubbleKind === 'string' ? { bubbleKind: msg.bubbleKind } : {})
+            ...(typeof msg.bubbleKind === 'string' ? { bubbleKind: msg.bubbleKind } : {}),
+            ...(typeof msg.bubbleScrollHeight === 'number'
+              ? { bubbleScrollHeight: msg.bubbleScrollHeight }
+              : {}),
+            ...(typeof msg.bubbleClientHeight === 'number'
+              ? { bubbleClientHeight: msg.bubbleClientHeight }
+              : {}),
+            ...(typeof msg.bubbleScrollTop === 'number'
+              ? { bubbleScrollTop: msg.bubbleScrollTop }
+              : {}),
+            ...(typeof msg.bubbleHasOverflow === 'boolean'
+              ? { bubbleHasOverflow: msg.bubbleHasOverflow }
+              : {}),
+            ...(typeof msg.bubbleAutoHidePaused === 'boolean'
+              ? { bubbleAutoHidePaused: msg.bubbleAutoHidePaused }
+              : {}),
+            ...(typeof msg.bubbleHovered === 'boolean'
+              ? { bubbleHovered: msg.bubbleHovered }
+              : {}),
+            ...(msg.bubbleRect === null
+              ? { bubbleRect: null }
+              : msg.bubbleRect &&
+                  typeof msg.bubbleRect === 'object' &&
+                  typeof (msg.bubbleRect as Record<string, unknown>).x === 'number' &&
+                  typeof (msg.bubbleRect as Record<string, unknown>).y === 'number' &&
+                  typeof (msg.bubbleRect as Record<string, unknown>).w === 'number' &&
+                  typeof (msg.bubbleRect as Record<string, unknown>).h === 'number'
+                ? {
+                    bubbleRect: {
+                      x: (msg.bubbleRect as Record<string, number>).x,
+                      y: (msg.bubbleRect as Record<string, number>).y,
+                      w: (msg.bubbleRect as Record<string, number>).w,
+                      h: (msg.bubbleRect as Record<string, number>).h
+                    }
+                  }
+                : {}),
+            ...(typeof msg.idleCuteActive === 'boolean'
+              ? { idleCuteActive: msg.idleCuteActive }
+              : {}),
+            ...(typeof msg.idleCuteAct === 'string' ? { idleCuteAct: msg.idleCuteAct } : {}),
+            ...(typeof msg.idleCuteCount === 'number'
+              ? { idleCuteCount: msg.idleCuteCount }
+              : {}),
+            ...(typeof msg.modelRotationDeg === 'number'
+              ? { modelRotationDeg: msg.modelRotationDeg }
+              : {}),
+            ...(typeof msg.workingAnimActive === 'boolean'
+              ? { workingAnimActive: msg.workingAnimActive }
+              : {}),
+            ...(typeof msg.workingPhase === 'string' ? { workingPhase: msg.workingPhase } : {}),
+            ...(typeof msg.workingPropsMounted === 'boolean'
+              ? { workingPropsMounted: msg.workingPropsMounted }
+              : {}),
+            ...(typeof msg.activeWorkerCount === 'number'
+              ? { activeWorkerCount: msg.activeWorkerCount }
+              : {})
           })
         }
         break
@@ -814,6 +884,17 @@ export class MacosOverlayManager {
       state,
       ...(extra.text ? { text: extra.text } : {}),
       ...(extra.botName ? { botName: extra.botName } : {})
+    })
+  }
+
+  interactBubble(opts: { deltaY?: number; hover?: boolean; close?: boolean } = {}): boolean {
+    return this.sendRaw({
+      type: 'bubbleAction',
+      ...(typeof opts.deltaY === 'number' && Number.isFinite(opts.deltaY)
+        ? { deltaY: opts.deltaY }
+        : {}),
+      ...(typeof opts.hover === 'boolean' ? { hover: opts.hover } : {}),
+      ...(typeof opts.close === 'boolean' ? { close: opts.close } : {})
     })
   }
 

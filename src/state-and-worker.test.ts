@@ -451,13 +451,18 @@ describe('trusted-worker lifecycle and RPC contract', () => {
   })
 })
 
-describe('web/overlay-macos.js bot follow mode suppresses self-talk', () => {
-  test('silences chatter, lyrics, and tap lines while preserving real reply and confirm bubbles', () => {
+describe('web/overlay-macos.js bot follow mode, scrollable bubble, and idle cute', () => {
+  test('silences chatter, lyrics, and tap lines while preserving reply/confirm bubbles, hover pause, button isolation, and working state', () => {
     interface FakeEl {
       className: string
       textContent: string
+      type: string
+      scrollHeight: number
+      clientHeight: number
+      scrollTop: number
       style: Record<string, string>
       children: FakeEl[]
+      listeners: Map<string, Array<(e?: { stopPropagation?: () => void }) => void>>
       classList: {
         add: (...names: string[]) => void
         remove: (...names: string[]) => void
@@ -465,6 +470,9 @@ describe('web/overlay-macos.js bot follow mode suppresses self-talk', () => {
         contains: (name: string) => boolean
       }
       appendChild: (c: FakeEl) => FakeEl
+      addEventListener: (name: string, fn: (e?: { stopPropagation?: () => void }) => void) => void
+      setAttribute: (k: string, v: string) => void
+      dispatch: (name: string) => void
       querySelector: () => FakeEl
       getBoundingClientRect: () => {
         left: number
@@ -476,14 +484,21 @@ describe('web/overlay-macos.js bot follow mode suppresses self-talk', () => {
       }
     }
 
-    function makeEl(): FakeEl {
+    const createdButtons: FakeEl[] = []
+    function makeEl(tag = 'div'): FakeEl {
       const classes = new Set<string>()
       const children: FakeEl[] = []
+      const listeners = new Map<string, Array<(e?: { stopPropagation?: () => void }) => void>>()
       const el: FakeEl = {
         className: '',
         textContent: '',
+        type: '',
+        scrollHeight: 200,
+        clientHeight: 200,
+        scrollTop: 0,
         style: {},
         children,
+        listeners,
         classList: {
           add: (...names: string[]) => names.forEach((n) => classes.add(n)),
           remove: (...names: string[]) => names.forEach((n) => classes.delete(n)),
@@ -499,11 +514,38 @@ describe('web/overlay-macos.js bot follow mode suppresses self-talk', () => {
         appendChild: (c: FakeEl) => {
           children.push(c)
           el.textContent += c.textContent
+          if (c.className === 'bubble-body') {
+            c.scrollHeight = 420
+            c.clientHeight = 200
+          }
           return c
         },
+        addEventListener: (name, fn) => {
+          const list = listeners.get(name) || []
+          list.push(fn)
+          listeners.set(name, list)
+        },
+        setAttribute: () => {},
+        dispatch: (name) => {
+          for (const fn of listeners.get(name) || []) {
+            fn({ stopPropagation: () => {} })
+          }
+        },
         querySelector: () => makeEl(),
-        getBoundingClientRect: () => ({ left: 0, top: 0, right: 200, bottom: 200, width: 200, height: 200 })
+        getBoundingClientRect: () => {
+          if (el.className.includes('b-open-btn')) {
+            return { left: 260, top: 18, right: 340, bottom: 40, width: 80, height: 22 }
+          }
+          if (el.className.includes('b-close-btn')) {
+            return { left: 348, top: 18, right: 368, bottom: 38, width: 20, height: 20 }
+          }
+          if (el.className.includes('bubble-body')) {
+            return { left: 20, top: 50, right: 370, bottom: 240, width: 350, height: 190 }
+          }
+          return { left: 14, top: 14, right: 380, bottom: 250, width: 366, height: 236 }
+        }
       }
+      if (tag === 'button') createdButtons.push(el)
       return el
     }
 
@@ -517,12 +559,24 @@ describe('web/overlay-macos.js bot follow mode suppresses self-talk', () => {
       return el
     }
 
+    const swiftMessages: Array<Record<string, unknown>> = []
+    const scheduledTimers: Array<{ id: number; ms: number; fn: () => void; cleared: boolean }> = []
+    let nextTimerId = 1
     const startedMotions: string[][] = []
     const lyricCallbacks: Array<(t: string) => void> = []
+    const cuteTriggers: string[] = []
+    let workingActive = false
+
     const fakeWindow: Record<string, unknown> = {
-      innerWidth: 320,
-      innerHeight: 390,
-      webkit: { messageHandlers: { orcaPet: { postMessage: () => {} } } },
+      innerWidth: 420,
+      innerHeight: 580,
+      webkit: {
+        messageHandlers: {
+          orcaPet: {
+            postMessage: (m: Record<string, unknown>) => swiftMessages.push(m)
+          }
+        }
+      },
       Live2DPet: {
         PersonaCatalog: class {
           setPersona() { return false }
@@ -548,6 +602,41 @@ describe('web/overlay-macos.js bot follow mode suppresses self-talk', () => {
             startedMotions.push(groups)
           }
         },
+        IdleCuteController: class {
+          syncEligibility() {}
+          interrupt() {}
+          tick() {}
+          isActive() { return false }
+          triggerNow(mode: string) {
+            cuteTriggers.push(mode)
+            return true
+          }
+          getStatus() {
+            return { active: cuteTriggers.length > 0, act: 'roll360', count: cuteTriggers.length, rotationDeg: 0 }
+          }
+        },
+        DafeiyuWorkingController: class {
+          private getStateFn: () => string
+          private getModelIdFn: () => string
+          constructor(_stage: unknown, _svg: unknown, opts: { getState: () => string; getModelId: () => string }) {
+            this.getStateFn = opts.getState
+            this.getModelIdFn = opts.getModelId
+          }
+          tick() {
+            workingActive = this.getModelIdFn() === 'ds-h-v3' && this.getStateFn() === 'working'
+          }
+          forceClear() {
+            workingActive = false
+          }
+          isActive() { return workingActive }
+          getStatus() {
+            return {
+              active: workingActive,
+              phase: workingActive ? 'coding' : '',
+              propsMounted: workingActive
+            }
+          }
+        },
         Live2DStage: class {
           isReady = true
           app = null
@@ -568,26 +657,43 @@ describe('web/overlay-macos.js bot follow mode suppresses self-talk', () => {
     const sandbox: Record<string, unknown> = {
       window: fakeWindow,
       document: {
+        documentElement: { style: { setProperty: () => {} } },
         getElementById: getEl,
-        createElement: () => makeEl()
+        createElement: (tag: string) => makeEl(tag)
       },
       console: { error: () => {}, warn: () => {}, log: () => {} },
       performance: { now: () => 1000 },
-      setTimeout: () => 1,
-      clearTimeout: () => {}
+      setTimeout: (fn: () => void, ms: number) => {
+        const entry = { id: nextTimerId++, ms, fn, cleared: false }
+        scheduledTimers.push(entry)
+        return entry.id
+      },
+      clearTimeout: (id: number) => {
+        const entry = scheduledTimers.find((t) => t.id === id)
+        if (entry) entry.cleared = true
+      }
     }
     vm.createContext(sandbox)
     vm.runInContext(readFileSync(join(PLUGIN_ROOT, 'web', 'overlay-macos.js'), 'utf8'), sandbox)
 
     const onOrcaState = fakeWindow.__onOrcaState as (p: Record<string, unknown>) => void
     const macTapAt = fakeWindow.__macTapAt as (x: number, y: number) => void
+    const triggerDemo = fakeWindow.__macTriggerDemo as (s: string, t?: string, b?: string) => void
+    const setBubbleHovered = fakeWindow.__setBubbleHovered as (h: boolean) => void
+    const bubbleAction = fakeWindow.__macBubbleAction as (a: Record<string, unknown>) => void
     const getHealth = fakeWindow.__macGetHealth as () => {
       bubbleVisible: boolean
       bubbleText: string
       bubbleKind: string
+      bubbleHasOverflow: boolean
+      bubbleAutoHidePaused: boolean
+      bubbleHovered: boolean
+      bubbleScrollTop: number
       effectiveState: string
       targetMode: string
       pinnedBotName: string
+      workingAnimActive: boolean
+      workingPropsMounted: boolean
     }
 
     // Enter bot-follow mode in idle state: zero bubble.
@@ -597,21 +703,45 @@ describe('web/overlay-macos.js bot follow mode suppresses self-talk', () => {
     assert.equal(getHealth().bubbleVisible, false)
     assert.equal(getHealth().bubbleText, '')
 
-    // Lyric cues and taps must not pop chatter in bot mode (motion still plays).
+    // Trigger playful / roll / cute in bot mode: strictly zero bubbles!
+    triggerDemo('playful')
+    triggerDemo('roll')
+    triggerDemo('cute')
+    assert.deepEqual(cuteTriggers, ['auto', 'roll', 'cute'])
+    assert.equal(getHealth().bubbleVisible, false)
+
+    // Lyric cues and taps outside bubble must not pop chatter in bot mode (motion still plays).
     assert.equal(lyricCallbacks.length, 1)
     lyricCallbacks[0]('♪ 哼歌歌词')
     assert.equal(getHealth().bubbleVisible, false)
-    macTapAt(100, 100)
+    macTapAt(100, 420)
     assert.equal(getHealth().bubbleVisible, false)
     assert.ok(startedMotions.some((g) => g.includes('TapHead')))
 
-    // Thinking shows compact status pill only (not persona chatter).
+    // Working state stays distinct from thinking and mounts ds-h-v3 props.
+    onOrcaState({
+      targetMode: 'bot',
+      pinnedBotName: '小助手',
+      state: 'working',
+      activeWorkerCount: 2,
+      botMessage: null
+    })
+    assert.equal(getHealth().effectiveState, 'working')
+    assert.equal(getHealth().bubbleVisible, true)
+    assert.equal(getHealth().bubbleKind, 'status')
+    assert.equal(getHealth().bubbleText, '小助手 · 工作中 (2)…')
+    assert.equal(getHealth().workingAnimActive, true)
+    assert.equal(getHealth().workingPropsMounted, true)
+
+    // Thinking shows compact status pill only and unmounts working props.
     onOrcaState({ targetMode: 'bot', pinnedBotName: '小助手', state: 'thinking', botMessage: null })
     assert.equal(getHealth().bubbleVisible, true)
     assert.equal(getHealth().bubbleKind, 'status')
     assert.equal(getHealth().bubbleText, '小助手 · 思考中…')
+    assert.equal(getHealth().workingAnimActive, false)
 
-    // Real reply + state=done must keep the reply bubble intact (not overwritten by "做好啦~").
+    // Real long reply + state=done keeps enlarged scrollable bubble (28s TTL), detects overflow.
+    const longReply = '第一段\n\n' + '详细内容。'.repeat(160)
     onOrcaState({
       targetMode: 'bot',
       pinnedBotName: '小助手',
@@ -620,16 +750,41 @@ describe('web/overlay-macos.js bot follow mode suppresses self-talk', () => {
         id: 'reply:小助手:1:abcd1234',
         kind: 'reply',
         botName: '小助手',
-        text: '同步修复已完成',
+        text: longReply,
         requiresAttention: false
       }
     })
     assert.equal(getHealth().bubbleVisible, true)
     assert.equal(getHealth().bubbleKind, 'reply')
-    assert.ok(getHealth().bubbleText.includes('同步修复已完成'))
-    assert.equal(getHealth().bubbleText.includes('做好啦'), false)
+    assert.equal(getHealth().bubbleHasOverflow, true)
+    assert.ok(scheduledTimers.some((t) => t.ms === 28000 && !t.cleared))
 
-    // Confirmation bubble shows amber prompt, then clears cleanly on idle + null botMessage.
+    // Hover pauses auto-hide; scroll moves scrollTop; leave schedules 5s resume.
+    setBubbleHovered(true)
+    assert.equal(getHealth().bubbleHovered, true)
+    assert.equal(getHealth().bubbleAutoHidePaused, true)
+    assert.ok(scheduledTimers.filter((t) => t.ms === 28000).every((t) => t.cleared))
+    bubbleAction({ deltaY: 140 })
+    assert.equal(getHealth().bubbleScrollTop, 140)
+    setBubbleHovered(false)
+    assert.equal(getHealth().bubbleAutoHidePaused, false)
+    assert.ok(scheduledTimers.some((t) => t.ms === 5000 && !t.cleared))
+
+    // Clicking inside .bubble-body must NOT open Orca or close bubble or tap pet.
+    const openCountBefore = swiftMessages.filter((m) => m.type === 'openTarget').length
+    const tapCountBefore = startedMotions.length
+    macTapAt(120, 140)
+    assert.equal(swiftMessages.filter((m) => m.type === 'openTarget').length, openCountBefore)
+    assert.equal(startedMotions.length, tapCountBefore)
+    assert.equal(getHealth().bubbleVisible, true)
+
+    // Clicking the dedicated "前往 Orca ↗" button opens Orca and closes reply bubble.
+    macTapAt(300, 28)
+    assert.equal(swiftMessages.filter((m) => m.type === 'openTarget').length, openCountBefore + 1)
+    assert.equal(getHealth().bubbleVisible, false)
+    assert.ok(swiftMessages.some((m) => m.type === 'bubbleBounds' && m.visible === false))
+
+    // Confirmation bubble shows amber prompt; clicking × closes it immediately.
     onOrcaState({
       targetMode: 'bot',
       pinnedBotName: '小助手',
@@ -645,9 +800,276 @@ describe('web/overlay-macos.js bot follow mode suppresses self-talk', () => {
     assert.equal(getHealth().bubbleVisible, true)
     assert.equal(getHealth().bubbleKind, 'confirm')
     assert.ok(getHealth().bubbleText.includes('请确认继续'))
-
-    onOrcaState({ targetMode: 'bot', pinnedBotName: '小助手', state: 'idle', botMessage: null })
+    macTapAt(358, 28)
     assert.equal(getHealth().bubbleVisible, false)
-    assert.equal(getHealth().bubbleText, '')
+  })
+})
+
+describe('web/live2d-stage.js IdleCuteController & DafeiyuWorkingController', () => {
+  test('IdleCuteController triggers only when idle+visible, alternates roll/cute, zero bubbles, and recovers smoothly in 180ms', () => {
+    let clock = 0
+    let state = 'idle'
+    let visible = true
+    let dragging = false
+    let menuOpen = false
+    let nextTimerId = 1
+    const timers: Array<{ id: number; ms: number; fn: () => void; cleared: boolean }> = []
+    const transforms: Array<{ offsetX: number; offsetY: number; rotation: number; scaleMult: number } | null> = []
+    const paramOverlays: Array<Record<string, number> | null> = []
+    const motionCalls: Array<{ groups: string[]; kind: string }> = []
+
+    const fakeStage = {
+      isReady: true,
+      hasV3Rig: true,
+      tryTriggerCuteExpression: () => true,
+      resetExpression: () => {},
+      getCurrentRotationDeg: () => {
+        const last = transforms[transforms.length - 1]
+        return last ? +(last.rotation * 180 / Math.PI).toFixed(2) : 0
+      },
+      setStageOverlayTransform: (_slot: string, tr: { offsetX: number; offsetY: number; rotation: number; scaleMult: number } | null) => {
+        transforms.push(tr)
+      },
+      setCuteParamOverlay: (p: Record<string, number> | null) => {
+        paramOverlays.push(p)
+      }
+    }
+    const fakeDirector = {
+      isPlayingInteraction: () => false,
+      resolveCuteMotionGroups: () => [{ group: 'TapHead', count: 1 }],
+      startGroup: async (groups: string[], opts: { kind: string }) => {
+        motionCalls.push({ groups, kind: opts.kind })
+        return true
+      }
+    }
+
+    const sandbox: Record<string, unknown> = {
+      window: {},
+      performance: { now: () => clock },
+      setTimeout: (fn: () => void, ms: number) => {
+        const e = { id: nextTimerId++, ms, fn, cleared: false }
+        timers.push(e)
+        return e.id
+      },
+      clearTimeout: (id: number) => {
+        const e = timers.find((t) => t.id === id)
+        if (e) e.cleared = true
+      }
+    }
+    vm.createContext(sandbox)
+    vm.runInContext(readFileSync(join(PLUGIN_ROOT, 'web', 'live2d-stage.js'), 'utf8'), sandbox)
+    const { IdleCuteController } = (sandbox.window as Record<string, unknown>).Live2DPet as {
+      IdleCuteController: new (
+        s: unknown,
+        d: unknown,
+        opts: Record<string, unknown>
+      ) => {
+        syncEligibility: () => void
+        triggerNow: (mode?: string) => boolean
+        interrupt: (ms?: number) => void
+        tick: () => void
+        getStatus: () => { active: boolean; recovering: boolean; act: string; count: number }
+      }
+    }
+
+    const ctrl = new IdleCuteController(fakeStage, fakeDirector, {
+      getState: () => state,
+      isVisible: () => visible,
+      isDragging: () => dragging,
+      isMenuOpen: () => menuOpen,
+      now: () => clock,
+      wallNow: () => clock,
+      rng: () => 0.25,
+      minIntervalMs: 10000,
+      maxIntervalMs: 18000,
+      setTimeoutFn: sandbox.setTimeout,
+      clearTimeoutFn: sandbox.clearTimeout
+    })
+
+    // Non-idle state must not schedule.
+    state = 'thinking'
+    ctrl.syncEligibility()
+    assert.equal(timers.length, 0)
+
+    // Back to idle + visible schedules random 10-18s timer.
+    state = 'idle'
+    ctrl.syncEligibility()
+    assert.equal(timers.length, 1)
+    assert.ok(timers[0].ms >= 10000 && timers[0].ms <= 18000)
+
+    // Firing timer starts first roll360 act with inner safe scale < 1 and non-zero rotation.
+    timers[0].fn()
+    assert.equal(ctrl.getStatus().active, true)
+    assert.equal(ctrl.getStatus().act, 'roll360')
+    clock = 700
+    ctrl.tick()
+    const midRoll = transforms[transforms.length - 1]
+    assert.ok(midRoll && Math.abs(midRoll.rotation) > 0.2)
+    assert.ok(midRoll && midRoll.scaleMult < 0.95)
+
+    // Interrupting on state change recovers smoothly to exact neutral within 180ms.
+    state = 'thinking'
+    ctrl.syncEligibility()
+    assert.equal(ctrl.getStatus().active, false)
+    assert.equal(ctrl.getStatus().recovering, true)
+    clock = 790
+    ctrl.tick()
+    assert.equal(ctrl.getStatus().recovering, true)
+    clock = 900
+    ctrl.tick()
+    assert.equal(ctrl.getStatus().recovering, false)
+    assert.equal(transforms[transforms.length - 1], null)
+    assert.equal(paramOverlays[paramOverlays.length - 1], null)
+
+    // Alternate cute act invokes real model cute motion group with kind='idle_cute'.
+    state = 'idle'
+    assert.equal(ctrl.triggerNow('cute'), true)
+    assert.ok(motionCalls.some((m) => m.groups.includes('TapHead') && m.kind === 'idle_cute'))
+
+    // Dragging or menu open blocks triggering.
+    dragging = true
+    assert.equal(ctrl.triggerNow('roll'), false)
+    dragging = false
+    menuOpen = true
+    assert.equal(ctrl.triggerNow('roll'), false)
+    menuOpen = false
+    visible = false
+    assert.equal(ctrl.triggerNow('roll'), false)
+  })
+
+  test('DafeiyuWorkingController mounts rice+laptop SVG props ONLY for ds-h-v3 in working state and cleans up cleanly', () => {
+    let clock = 0
+    let modelId = 'gemini-little'
+    let state = 'working'
+    let visible = true
+    let dragging = false
+    let suppressed = false
+    const paramOverlays: Array<Record<string, number> | null> = []
+    const stageTransforms: Array<Record<string, number> | null> = []
+
+    interface MockSvgNode {
+      tag: string
+      attrs: Record<string, string>
+      children: MockSvgNode[]
+      textContent: string
+      style: Record<string, string>
+      ownerDocument: unknown
+      setAttribute: (k: string, v: string) => void
+      appendChild: (c: MockSvgNode) => MockSvgNode
+    }
+    const makeNode = (tag: string, ownerDoc: unknown): MockSvgNode => {
+      const node: MockSvgNode = {
+        tag,
+        attrs: {},
+        children: [],
+        textContent: '',
+        style: {},
+        ownerDocument: ownerDoc,
+        setAttribute: (k, v) => { node.attrs[k] = v },
+        appendChild: (c) => { node.children.push(c); return c }
+      }
+      return node
+    }
+    const fakeDoc = {
+      createElementNS: (_ns: string, tag: string) => makeNode(tag, fakeDoc)
+    }
+    const svgRoot = makeNode('svg', fakeDoc)
+
+    const fakeStage = {
+      isReady: true,
+      getArtScreenBounds: () => ({ left: 90, top: 260, width: 240, height: 300, bottom: 560 }),
+      getCssSize: () => ({ width: 420, height: 580 }),
+      setWorkingParamOverlay: (p: Record<string, number> | null) => { paramOverlays.push(p) },
+      setStageOverlayTransform: (_slot: string, tr: Record<string, number> | null) => { stageTransforms.push(tr) }
+    }
+
+    const sandbox: Record<string, unknown> = {
+      window: {},
+      document: fakeDoc,
+      performance: { now: () => clock }
+    }
+    vm.createContext(sandbox)
+    vm.runInContext(readFileSync(join(PLUGIN_ROOT, 'web', 'live2d-stage.js'), 'utf8'), sandbox)
+    const { DafeiyuWorkingController } = (sandbox.window as Record<string, unknown>).Live2DPet as {
+      DafeiyuWorkingController: new (
+        s: unknown,
+        svg: unknown,
+        opts: Record<string, unknown>
+      ) => {
+        tick: () => void
+        forceClear: () => void
+        getStatus: () => { active: boolean; phase: string; propsMounted: boolean; blend: number }
+      }
+    }
+
+    const ctrl = new DafeiyuWorkingController(fakeStage, svgRoot, {
+      getModelId: () => modelId,
+      getState: () => state,
+      isVisible: () => visible,
+      isDragging: () => dragging,
+      isSuppressed: () => suppressed,
+      now: () => clock
+    })
+
+    // Non-ds-h-v3 models must NEVER mount props.
+    ctrl.tick()
+    assert.equal(ctrl.getStatus().active, false)
+    assert.equal(ctrl.getStatus().propsMounted, false)
+    assert.equal(svgRoot.children.length, 0)
+
+    // Switch to ds-h-v3 in working -> mounts bowl + laptop and cycles coding -> eating.
+    modelId = 'ds-h-v3'
+    ctrl.tick()
+    assert.equal(ctrl.getStatus().active, true)
+    assert.equal(ctrl.getStatus().propsMounted, true)
+    assert.equal(ctrl.getStatus().phase, 'coding')
+    assert.ok(svgRoot.children.some((c) => c.attrs.id === 'prop-rice-bowl'))
+    assert.ok(svgRoot.children.some((c) => c.attrs.id === 'prop-laptop'))
+
+    // Advance into eating phase (~1800ms of 2800ms cycle).
+    for (let t = 50; t <= 1900; t += 50) {
+      clock = t
+      ctrl.tick()
+    }
+    assert.equal(ctrl.getStatus().phase, 'eating')
+    assert.equal(ctrl.getStatus().blend, 1)
+    const eatParams = paramOverlays[paramOverlays.length - 1]
+    assert.ok(eatParams && (eatParams.mouthOpenY ?? 0) > 0.1)
+    assert.ok(eatParams && (eatParams.cheek ?? 0) > 0.5)
+
+    // Leaving working smoothly fades out and unmounts props cleanly.
+    state = 'idle'
+    for (let t = 1950; t <= 2250; t += 50) {
+      clock = t
+      ctrl.tick()
+    }
+    assert.equal(ctrl.getStatus().active, false)
+    assert.equal(ctrl.getStatus().propsMounted, false)
+    assert.equal(paramOverlays[paramOverlays.length - 1], null)
+    assert.equal(stageTransforms[stageTransforms.length - 1], null)
+    assert.equal(svgRoot.style.opacity, '0')
+    assert.equal(svgRoot.style.display, 'none')
+
+    // Dragging, suppressing (idle cute roll), or switching away from ds-h-v3 immediately clears.
+    state = 'working'
+    clock = 2300
+    ctrl.tick()
+    assert.equal(ctrl.getStatus().propsMounted, true)
+    suppressed = true
+    clock = 2320
+    ctrl.tick()
+    assert.equal(ctrl.getStatus().propsMounted, false)
+    assert.equal(ctrl.getStatus().active, false)
+    suppressed = false
+    clock = 2330
+    ctrl.tick()
+    assert.equal(ctrl.getStatus().propsMounted, true)
+    modelId = 'hiyori'
+    clock = 2350
+    ctrl.tick()
+    assert.equal(ctrl.getStatus().propsMounted, false)
+    assert.equal(ctrl.getStatus().active, false)
+    void dragging
+    void visible
   })
 })

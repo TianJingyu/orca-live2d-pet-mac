@@ -23,6 +23,7 @@
     <main id="stage-wrap">
       <div id="bubble" role="status" aria-live="polite"></div>
       <canvas id="stage"></canvas>
+      <svg id="props-stage" aria-hidden="true"></svg>
       <div id="zoom-tip">100%</div>
 
       <div id="desktop-control-card" class="hidden" role="region" aria-label="桌面悬浮控制卡">
@@ -39,14 +40,18 @@
           <button type="button" class="btn small dc-mode-btn" data-mode="sidebar">收回侧栏</button>
         </div>
         <div class="dc-actions">
+          <button id="btn-dc-playful" type="button" class="btn small primary">✨ 卖萌 / 打滚</button>
           <button id="btn-dc-reset-pos" type="button" class="btn small">重置位置到右下角</button>
         </div>
         <div class="dc-demo-row" role="group" aria-label="演示状态触发">
           <span class="dc-demo-label">演示</span>
           <button type="button" class="btn small dc-demo-btn" data-demo="thinking">思考</button>
-          <button type="button" class="btn small dc-demo-btn" data-demo="working">唱歌</button>
+          <button type="button" class="btn small dc-demo-btn" data-demo="working">工作(干饭敲电脑)</button>
+          <button type="button" class="btn small dc-demo-btn" data-demo="sing">唱歌</button>
           <button type="button" class="btn small dc-demo-btn" data-demo="waiting">等待</button>
           <button type="button" class="btn small dc-demo-btn" data-demo="done">完成</button>
+          <button type="button" class="btn small dc-demo-btn" data-demo="roll">打滚</button>
+          <button type="button" class="btn small dc-demo-btn" data-demo="cute">卖萌</button>
           <button type="button" class="btn small dc-demo-btn" data-demo="confirm">确认气泡</button>
           <button type="button" class="btn small dc-demo-btn" data-demo="reply">回复气泡</button>
           <button type="button" class="btn small dc-demo-btn" data-demo="clear">恢复</button>
@@ -123,6 +128,7 @@
         <button id="btn-fps" type="button" class="btn small" title="切换 30 / 60 FPS">30 FPS</button>
         <button id="btn-bg" type="button" class="btn small" title="切换背景风格">透明背景</button>
         <button id="btn-sing" type="button" class="btn small active" title="思考入唱开关">入唱: 开</button>
+        <button id="btn-playful" type="button" class="btn small" title="触发空闲卖萌或打滚">卖萌/打滚</button>
       </div>
     </section>
   </div>

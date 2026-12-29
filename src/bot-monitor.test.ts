@@ -14,14 +14,143 @@ describe('BotMonitor reply cleaning and live state tracking', () => {
     assert.equal(cleanBotReplyForBubble('`HEARTBEAT_OK`'), '')
 
     const raw =
-      '哥哥，[v0.3.0 透明悬浮壳](item:63) **已复核通过**：\n- 运行 `build.sh` 无需额外依赖\n- [详情](https://example.com/a)'
-    const cleaned = cleanBotReplyForBubble(raw, 120)
-    assert.equal(cleaned, '哥哥，v0.3.0 透明悬浮壳 已复核通过： 运行 build.sh 无需额外依赖 详情')
+      '哥哥，[v0.3.1 透明悬浮壳](item:63) **已复核通过**：\n::orca-visual{type="chart" id="v1"}\n- 运行 `build.sh` 无需额外依赖\n- [详情](https://example.com/a)'
+    const cleaned = cleanBotReplyForBubble(raw, 200)
+    assert.equal(
+      cleaned,
+      '哥哥，v0.3.1 透明悬浮壳 已复核通过：\n\n• 运行 build.sh 无需额外依赖\n• 详情'
+    )
 
-    const longText = '测试消息'.repeat(40)
+    // Default limit is 1500 chars and preserves multi-paragraph structure & bullets.
+    const multiParagraph =
+      '### 总结\n第一段：完成 **空闲卖萌** 与 `roll360` 翻滚动画。\n\n' +
+      '第二段：放大对话气泡并支持滚轮滚动。\n' +
+      '- 第一项：保留段落换行\n' +
+      '- 第二项：过滤 `::orca-visual{foo}` 与 NO_REPLY\n\n' +
+      '补充细节：'.repeat(180)
+    const cleanedMulti = cleanBotReplyForBubble(multiParagraph)
+    assert.ok(cleanedMulti.length > 600)
+    assert.ok(cleanedMulti.length <= 1500)
+    assert.ok(cleanedMulti.includes('\n\n第二段：放大对话气泡并支持滚轮滚动。\n• 第一项：保留段落换行'))
+    assert.equal(cleanedMulti.includes('::orca-visual'), false)
+    assert.equal(cleanedMulti.includes('**'), false)
+
+    const longText = '测试消息'.repeat(450)
+    const truncatedDefault = cleanBotReplyForBubble(longText)
+    assert.equal(truncatedDefault.length, 1500)
+    assert.ok(truncatedDefault.endsWith('…'))
+
     const truncated = cleanBotReplyForBubble(longText, 20)
     assert.equal(truncated.length, 20)
     assert.ok(truncated.endsWith('…'))
+  })
+
+  test('detects running sub-workers as working with priority waiting > error > thinking > working > done > idle', async () => {
+    let clock = 1000
+    let homeState = 'settled'
+    let agentState = 'done'
+    let workers: Array<{ id: string; state: string }> = [{ id: 'w1', state: 'working' }]
+
+    const monitor = new BotMonitor({
+      now: () => clock,
+      runCli: async (args) => {
+        if (args[0] === 'bot' && args[1] === 'list') {
+          return JSON.stringify({
+            ok: true,
+            result: { bots: [{ id: 'b1', name: '小助手', agent: 'antigravity' }] }
+          })
+        }
+        if (args[0] === 'bot' && args[1] === 'chats') {
+          return JSON.stringify({
+            ok: true,
+            result: {
+              chats: [
+                {
+                  id: 'home-1',
+                  title: 'Home',
+                  home: true,
+                  closed: false,
+                  lastActivityAt: clock,
+                  lastSaid: null,
+                  lastTurn: { state: homeState, at: clock }
+                }
+              ]
+            }
+          })
+        }
+        if (args[0] === 'bot' && args[1] === 'work' && args[2] === 'list') {
+          assert.equal(args[4], '小助手')
+          return JSON.stringify({
+            ok: true,
+            result: { items: workers }
+          })
+        }
+        return JSON.stringify({
+          ok: true,
+          result: {
+            agents: [
+              {
+                orcaSessionId: 'home-1',
+                kind: 'chat',
+                state: agentState,
+                mainAgentState: agentState,
+                worktreeId: 'folder:ws-home',
+                workspace: '小助手',
+                updatedAt: clock
+              }
+            ]
+          }
+        })
+      }
+    })
+
+    // 1) Home settled + 2 active workers -> working (count=2)
+    workers = [
+      { id: 'w1', state: 'working' },
+      { id: 'w2', state: 'running' },
+      { id: 'w3', state: 'completed' }
+    ]
+    let bots = await monitor.refresh({ pinnedBotName: '小助手' })
+    assert.equal(bots[0].state, 'working')
+    assert.equal(bots[0].activeWorkerCount, 2)
+
+    // 2) Home thinking while workers still active -> thinking beats working
+    clock = 2000
+    homeState = 'working'
+    agentState = 'working'
+    bots = await monitor.refresh({ pinnedBotName: '小助手' })
+    assert.equal(bots[0].state, 'thinking')
+    assert.equal(bots[0].activeWorkerCount, 2)
+
+    // 3) Permission prompt / waiting beats thinking and working
+    clock = 3000
+    bots = await monitor.refresh({
+      pinnedBotName: '小助手',
+      workspacePermissionIds: new Set(['folder:ws-home'])
+    })
+    assert.equal(bots[0].state, 'waiting')
+    assert.equal(bots[0].needsConfirmation, true)
+
+    // 4) Home settles back with 1 worker still running -> returns to working
+    clock = 4000
+    homeState = 'settled'
+    agentState = 'done'
+    workers = [{ id: 'w1', state: 'working' }]
+    bots = await monitor.refresh({ pinnedBotName: '小助手' })
+    assert.equal(bots[0].state, 'working')
+    assert.equal(bots[0].activeWorkerCount, 1)
+
+    // 5) Worker finishes -> brief done hold (~4s), then idle
+    clock = 5000
+    workers = [{ id: 'w1', state: 'completed' }]
+    bots = await monitor.refresh({ pinnedBotName: '小助手' })
+    assert.equal(bots[0].state, 'done')
+    assert.equal(bots[0].activeWorkerCount, 0)
+
+    clock = 9500
+    bots = await monitor.refresh({ pinnedBotName: '小助手' })
+    assert.equal(bots[0].state, 'idle')
+    assert.equal(bots[0].activeWorkerCount, 0)
   })
 
   test('matches local bots with agents, maps settled done to idle, and builds reply/confirm bubbles', async () => {

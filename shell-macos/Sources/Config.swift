@@ -13,8 +13,8 @@ struct ShellConfig {
     var orcaPid: pid_t = 0
     var orcaBundleId: String = "com.stablyai.orca"
     var mode: OverlayMode = .desktopAll
-    var width: Double = 320.0
-    var height: Double = 390.0
+    var width: Double = 420.0
+    var height: Double = 580.0
     var zoom: Double = 1.0
     var posX: Double? = nil
     var posY: Double? = nil
@@ -49,11 +49,11 @@ struct ShellConfig {
                 if let v = nextValue(), let m = OverlayMode(rawValue: v) { cfg.mode = m }
             case "--width":
                 if let v = nextValue(), let d = Double(v), d.isFinite {
-                    cfg.width = max(180.0, min(900.0, d))
+                    cfg.width = max(240.0, min(900.0, d))
                 }
             case "--height":
                 if let v = nextValue(), let d = Double(v), d.isFinite {
-                    cfg.height = max(220.0, min(1100.0, d))
+                    cfg.height = max(300.0, min(1100.0, d))
                 }
             case "--zoom":
                 if let v = nextValue(), let d = Double(v), d.isFinite {

@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import {
+  DONE_HOLD_MS,
   STATE_PRIORITY,
   StateMapper,
   type BotBubbleMessage,
@@ -46,6 +47,16 @@ interface RawAgentRow {
   updatedAt?: number
 }
 
+interface RawBotWorkItem {
+  id?: string
+  title?: string
+  agent?: string
+  state?: string
+  dispatchId?: string
+  workspace?: string
+  startedAt?: number
+}
+
 export interface BotRefreshOptions {
   workspacePermissionIds?: ReadonlySet<string>
   pinnedBotName?: string
@@ -53,7 +64,29 @@ export interface BotRefreshOptions {
 
 export type CliRunner = (args: string[]) => Promise<string>
 
-const DEFAULT_REPLY_TTL_MS = 20_000
+const DEFAULT_REPLY_TTL_MS = 30_000
+const DEFAULT_MAX_REPLY_CHARS = 1500
+const ACTIVE_BOT_WORKER_STATES: ReadonlySet<string> = new Set([
+  'working',
+  'running',
+  'in_progress',
+  'starting',
+  'active',
+  'waiting',
+  'blocked'
+])
+
+export function countActiveBotWorkers(items: RawBotWorkItem[] | null | undefined): number {
+  if (!Array.isArray(items) || items.length === 0) return 0
+  let count = 0
+  for (const item of items) {
+    const s = (item?.state || '').trim().toLowerCase()
+    if (ACTIVE_BOT_WORKER_STATES.has(s)) {
+      count += 1
+    }
+  }
+  return count
+}
 
 export function resolveOrcaCliPath(platform: NodeJS.Platform = process.platform): string {
   if (platform === 'darwin') {
@@ -100,28 +133,41 @@ export function isSilentBotReply(raw: string | null | undefined): boolean {
 }
 
 /**
- * Strips markdown syntax, links, code ticks, and excess whitespace so Bot replies read cleanly
- * inside the compact Live2D speech bubble without raw `[label](item:56)` or `**` noise.
- * Returns empty string for silent control replies (`NO_REPLY` / `HEARTBEAT_OK`).
+ * Strips markdown syntax, Orca visual directives, links, and code ticks while preserving
+ * clear paragraph and list newlines so longer Bot replies read cleanly inside the enlarged
+ * scrollable Live2D speech bubble. Returns empty string for silent control replies.
  */
-export function cleanBotReplyForBubble(raw: string | null | undefined, maxChars = 110): string {
+export function cleanBotReplyForBubble(
+  raw: string | null | undefined,
+  maxChars = DEFAULT_MAX_REPLY_CHARS
+): string {
   if (isSilentBotReply(raw)) return ''
   let text = String(raw)
-    // Convert markdown links `[label](url)` -> `label`
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    // Remove fenced code block markers
+    .replace(/\r\n?/g, '\n')
+    // Strip fenced & inline Orca visual directives
+    .replace(/:::orca-visual[\s\S]*?:::/gi, '')
+    .replace(/::orca-visual\{[^}\n]*\}/gi, '')
+    // Replace fenced code blocks with a concise placeholder
     .replace(/```[\s\S]*?```/g, '[代码片段]')
-    // Remove inline code backticks & emphasis markers
-    .replace(/`([^`]*)`/g, '$1')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/__([^_]+)__/g, '$1')
-    .replace(/(^|\s)\*([^*\n]+)\*(?=\s|$)/g, '$1$2')
-    // Strip markdown heading prefixes & leading bullet markers
-    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
-    .replace(/^\s*[-*•]\s+/gm, '')
-    // Collapse whitespace & newlines into crisp single spaces
-    .replace(/\s+/g, ' ')
-    .trim()
+    // Convert markdown images `![alt](url)` -> `alt` and links `[label](url)` -> `label`
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    // Strip inline code backticks & emphasis markers without crossing newlines
+    .replace(/`([^`\n]*)`/g, '$1')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/__([^_\n]+)__/g, '$1')
+    .replace(/~~([^~\n]+)~~/g, '$1')
+    .replace(/(^|[ \t])\*([^*\n]+)\*(?=[ \t]|$)/g, '$1$2')
+
+  const lines = text.split('\n').map((line) =>
+    line
+      .replace(/^\s{0,3}#{1,6}\s+/, '')
+      .replace(/^\s{0,3}>\s?/, '')
+      .replace(/^\s*[-*•]\s+/, '• ')
+      .replace(/[ \t]+/g, ' ')
+      .trim()
+  )
+  text = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim()
 
   if (isSilentBotReply(text)) return ''
   if (text.length > maxChars) {
@@ -197,14 +243,15 @@ function mapPolledBotState(
     const mapped = StateMapper.fromAgentState(rawAgentState)
     return mapped === 'done' ? 'idle' : mapped
   }
-  return fallback === 'done' ? 'idle' : fallback
+  return fallback === 'done' || fallback === 'working' ? 'idle' : fallback
 }
 
 /**
  * Discovers local Orca Bots via documented `orca bot list --json`, `orca agent list --json`,
- * and (when following a specific Bot) `orca bot chats --bot <name> --json` CLI commands.
- * Anchors the followed Bot to its authoritative `home: true` chat, filters silent control
- * tokens, suppresses historical replies on startup/reload, and emits unread reply bubbles once.
+ * `orca bot chats --bot <name> --json`, and `orca bot work list --bot <name> --json` CLI commands.
+ * Anchors the followed Bot to its authoritative `home: true` chat, tracks running sub-workers as
+ * the distinct `working` state (`waiting > error > thinking > working > done > idle`), filters
+ * silent control tokens, suppresses historical replies on startup/reload, and emits unread bubbles once.
  */
 export class BotMonitor {
   private readonly runCli: CliRunner
@@ -216,6 +263,7 @@ export class BotMonitor {
   private inflightPinnedBot = ''
   private initializedBots = new Set<string>()
   private unreadReplyByBot = new Map<string, { message: BotBubbleMessage; expiresAt: number }>()
+  private workerDoneUntilByBot = new Map<string, number>()
 
   constructor(
     options: {
@@ -295,13 +343,23 @@ export class BotMonitor {
         }
       }
 
-      const [botRes, agentRes, chatsRes] = await Promise.all([
+      const [botRes, agentRes, chatsRes, workRes] = await Promise.all([
         this.fetchJson<{ ok?: boolean; result?: { bots?: RawBotRow[] } }>(['bot', 'list', '--json']),
         this.fetchJson<{ ok?: boolean; result?: { agents?: RawAgentRow[] } }>(['agent', 'list', '--json']),
         pinnedBotName
           ? this.fetchJson<{ ok?: boolean; result?: { chats?: RawBotChatRow[] } }>([
               'bot',
               'chats',
+              '--bot',
+              pinnedBotName,
+              '--json'
+            ])
+          : Promise.resolve(null),
+        pinnedBotName
+          ? this.fetchJson<{ ok?: boolean; result?: { items?: RawBotWorkItem[] } }>([
+              'bot',
+              'work',
+              'list',
               '--bot',
               pinnedBotName,
               '--json'
@@ -319,6 +377,12 @@ export class BotMonitor {
         pinnedBotName && Array.isArray(chatsRes?.result?.chats)
           ? pickHomeChat(chatsRes!.result!.chats!)
           : null
+      const hasPinnedWorkSnapshot = Boolean(
+        pinnedBotName && Array.isArray(workRes?.result?.items)
+      )
+      const pinnedActiveWorkers = hasPinnedWorkSnapshot
+        ? countActiveBotWorkers(workRes!.result!.items!)
+        : null
 
       const prevByName = new Map(this.bots.map((b) => [b.name, b]))
       const next: BotInfo[] = []
@@ -335,17 +399,49 @@ export class BotMonitor {
         const prev = prevByName.get(name)
 
         const rawState = matched?.mainAgentState || matched?.state
-        const finalMappedState = mapPolledBotState(
+        const homeMappedState = mapPolledBotState(
           rawState,
           homeChat?.lastTurn?.state,
           prev?.state ?? 'idle'
         )
         const worktreeId = matched?.worktreeId || prev?.workspaceId || ''
         const sessionId = homeChat?.id || matched?.orcaSessionId || prev?.sessionId || ''
+        const prevWorkerCount = prev?.activeWorkerCount ?? 0
+        const activeWorkerCount = isPinned
+          ? (pinnedActiveWorkers ?? prevWorkerCount)
+          : 0
+
+        if (isPinned) {
+          if (prevWorkerCount > 0 && activeWorkerCount === 0) {
+            this.workerDoneUntilByBot.set(name, currentNow + DONE_HOLD_MS)
+          } else if (activeWorkerCount > 0 || homeMappedState === 'thinking') {
+            this.workerDoneUntilByBot.delete(name)
+          }
+        }
+
         const needsConfirmation =
-          finalMappedState === 'waiting' ||
+          homeMappedState === 'waiting' ||
           Boolean(worktreeId && workspacePermissionIds?.has(worktreeId))
-        const finalState: PetState = needsConfirmation ? 'waiting' : finalMappedState
+        if (needsConfirmation) {
+          this.workerDoneUntilByBot.delete(name)
+        }
+
+        const workerDoneUntil = this.workerDoneUntilByBot.get(name) ?? 0
+        let finalState: PetState
+        if (needsConfirmation) {
+          finalState = 'waiting'
+        } else if (homeMappedState === 'error') {
+          finalState = 'error'
+        } else if (homeMappedState === 'thinking') {
+          finalState = 'thinking'
+        } else if (activeWorkerCount > 0) {
+          finalState = 'working'
+        } else if (workerDoneUntil > currentNow) {
+          finalState = 'done'
+        } else {
+          if (workerDoneUntil > 0) this.workerDoneUntilByBot.delete(name)
+          finalState = 'idle'
+        }
 
         let rawReply = ''
         let rawReplyAt = 0
@@ -357,7 +453,9 @@ export class BotMonitor {
           rawReplyAt = matched?.updatedAt || 0
         }
 
-        const cleanedCandidate = rawReply ? cleanBotReplyForBubble(rawReply, 110) : ''
+        const cleanedCandidate = rawReply
+          ? cleanBotReplyForBubble(rawReply, DEFAULT_MAX_REPLY_CHARS)
+          : ''
         const prevReply = prev?.lastReply ?? ''
         const prevReplyAt = prev?.lastReplyAt ?? 0
 
@@ -421,6 +519,7 @@ export class BotMonitor {
           workspaceId: worktreeId,
           sessionId,
           state: finalState,
+          activeWorkerCount,
           needsConfirmation,
           confirmationPrompt,
           lastReply,

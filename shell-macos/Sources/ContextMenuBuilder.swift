@@ -84,11 +84,14 @@ enum ContextMenuBuilder {
 
     static let demoStates: [(id: String, label: String)] = [
         ("thinking", "思考中 (thinking)"),
-        ("working", "思考唱歌 (working)"),
+        ("working", "工作（干饭敲电脑）(working)"),
+        ("sing", "思考唱歌 (sing)"),
         ("waiting", "等待指示 (waiting)"),
         ("done", "任务完成 (done)"),
         ("confirm", "需要确认 + 气泡 (confirm)"),
         ("reply", "Bot 回复气泡 (reply)"),
+        ("roll", "打滚撒娇 (roll)"),
+        ("cute", "卖萌互动 (cute)"),
         ("clear", "恢复真实状态"),
     ]
 
@@ -96,6 +99,7 @@ enum ContextMenuBuilder {
         if needsConfirmation || state == "waiting" { return "⚠ 待确认" }
         switch state {
         case "thinking": return "思考中"
+        case "working": return "工作中"
         case "done": return "已完成"
         case "error": return "出错"
         default: return "待机"
@@ -260,6 +264,16 @@ enum ContextMenuBuilder {
         let zoomRoot = NSMenuItem(title: "缩放 (\(currentZoomPct)%)", action: nil, keyEquivalent: "")
         zoomRoot.submenu = zoomSub
         menu.addItem(zoomRoot)
+
+        // One-click playful cute/roll trigger
+        let playfulItem = NSMenuItem(
+            title: "✨ 卖萌 / 打滚",
+            action: #selector(ContextMenuActions.triggerDemo(_:)),
+            keyEquivalent: ""
+        )
+        playfulItem.target = target
+        playfulItem.representedObject = "playful"
+        menu.addItem(playfulItem)
 
         // Reset position
         let resetItem = NSMenuItem(

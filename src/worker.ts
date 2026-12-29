@@ -55,7 +55,7 @@ function readManifestVersion(): string {
       return parsed.version.trim()
     }
   } catch {}
-  return '0.3.0'
+  return '0.3.1'
 }
 
 class AtomicJsonFile {
@@ -209,6 +209,7 @@ class Live2DPetController {
     wsName: string
     targetKey: string
     displayLabel: string
+    activeWorkerCount: number
     needsConfirmation: boolean
     confirmationPrompt: string
     botMessage: BotBubbleMessage | null
@@ -223,6 +224,7 @@ class Live2DPetController {
         liveWsState !== 'idle' && STATE_PRIORITY[liveWsState] >= STATE_PRIORITY[botCliState]
           ? liveWsState
           : botCliState
+      const activeWorkerCount = bot?.activeWorkerCount ?? 0
       const needsConfirmation =
         mergedState === 'waiting' ||
         Boolean(bot?.needsConfirmation) ||
@@ -260,6 +262,7 @@ class Live2DPetController {
         wsName: this.pinnedBotName,
         targetKey: `bot:${this.pinnedBotName}`,
         displayLabel,
+        activeWorkerCount,
         needsConfirmation,
         confirmationPrompt,
         botMessage
@@ -283,6 +286,7 @@ class Live2DPetController {
           wsName: rec.workspaceName || this.activeWorkspaceName,
           targetKey: `session:${rec.id}`,
           displayLabel,
+          activeWorkerCount: 0,
           needsConfirmation,
           confirmationPrompt,
           botMessage: needsConfirmation
@@ -316,6 +320,7 @@ class Live2DPetController {
       wsName: label,
       targetKey: `workspace:${wsId ?? ''}`,
       displayLabel: label,
+      activeWorkerCount: 0,
       needsConfirmation,
       confirmationPrompt,
       botMessage: needsConfirmation
@@ -356,6 +361,7 @@ class Live2DPetController {
       data_root: this.bootstrap.dataRoot,
       sessions: this.sessions.buildOrderedList(this.activeWorkspaceId, this.activeWorkspaceName),
       bots: this.botMonitor.getBots(),
+      active_worker_count: target.activeWorkerCount,
       needs_confirmation: target.needsConfirmation,
       confirmation_prompt: target.confirmationPrompt,
       bot_message: target.botMessage,
@@ -381,10 +387,12 @@ class Live2DPetController {
       bots: this.botMonitor.getBots().map((b) => ({
         name: b.name,
         state: b.state,
+        activeWorkerCount: b.activeWorkerCount,
         needsConfirmation: b.needsConfirmation,
         workspaceId: b.workspaceId,
         sessionId: b.sessionId
       })),
+      activeWorkerCount: target.activeWorkerCount,
       needsConfirmation: target.needsConfirmation,
       confirmationPrompt: target.confirmationPrompt,
       botMessage: target.botMessage,
@@ -491,7 +499,7 @@ class Live2DPetController {
                 ? 'warning'
                 : this.lastPublishedState === 'error'
                   ? 'danger'
-                  : this.lastPublishedState === 'thinking'
+                  : this.lastPublishedState === 'thinking' || this.lastPublishedState === 'working'
                     ? 'accent'
                     : this.lastPublishedState === 'done'
                       ? 'success'
@@ -527,7 +535,7 @@ class Live2DPetController {
                 ? 'warning'
                 : this.lastPublishedState === 'error'
                   ? 'danger'
-                  : this.lastPublishedState === 'thinking'
+                  : this.lastPublishedState === 'thinking' || this.lastPublishedState === 'working'
                     ? 'accent'
                     : this.lastPublishedState === 'done'
                       ? 'success'
@@ -903,7 +911,7 @@ class Live2DPetController {
     const sig = [
       ...bots.map(
         (b) =>
-          `${b.name}:${b.workspaceId}:${b.sessionId}:${b.state}:${b.needsConfirmation ? 1 : 0}:${b.lastReplyAt}:${b.lastReply.slice(0, 24)}`
+          `${b.name}:${b.workspaceId}:${b.sessionId}:${b.state}:${b.activeWorkerCount}:${b.needsConfirmation ? 1 : 0}:${b.lastReplyAt}:${b.lastReply.slice(0, 24)}`
       ),
       `unread:${unreadId}`
     ].join('|')
@@ -1624,6 +1632,12 @@ class Live2DPetController {
             botName: typeof input?.botName === 'string' ? input.botName : undefined
           })
         }
+      })
+    )
+
+    this.disposables.push(
+      this.orca.panels.handle('pet.interactOverlayBubble', (input) => {
+        return { ok: this.macosOverlay.interactBubble(input ?? {}) }
       })
     )
 

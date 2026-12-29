@@ -1,6 +1,6 @@
 {
   "name": "orca-live2d-pet",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "description": "macOS (Apple Silicon / Intel) native transparent floating desktop & Orca right-sidebar Live2D companion plugin (fork of HorizonZoot/orca-live2d-pet)",

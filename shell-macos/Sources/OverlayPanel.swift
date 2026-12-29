@@ -35,12 +35,20 @@ final class PetWebView: WKWebView {
     var onTap: ((CGFloat, CGFloat) -> Void)?
     var onRightClick: ((NSEvent) -> Void)?
     var onZoomScroll: ((Int) -> Void)?
+    var isPointInInteractiveBubble: ((NSPoint) -> Bool)?
+    var onBubbleScroll: (() -> Void)?
 
     private var pointerDown = false
     private var isDragging = false
+    private var forwardingToBubble = false
     private var dragStartMouse: NSPoint = .zero
     private var dragStartOrigin: NSPoint = .zero
     private var scrollAccum: CGFloat = 0
+
+    private func cssPoint(from event: NSEvent) -> NSPoint {
+        let local = convert(event.locationInWindow, from: nil)
+        return NSPoint(x: local.x, y: bounds.height - local.y)
+    }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
         true
@@ -61,6 +69,15 @@ final class PetWebView: WKWebView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        let pt = cssPoint(from: event)
+        if isPointInInteractiveBubble?(pt) == true {
+            forwardingToBubble = true
+            pointerDown = false
+            isDragging = false
+            super.mouseDown(with: event)
+            return
+        }
+        forwardingToBubble = false
         pointerDown = true
         isDragging = false
         dragStartMouse = NSEvent.mouseLocation
@@ -69,6 +86,10 @@ final class PetWebView: WKWebView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if forwardingToBubble {
+            super.mouseDragged(with: event)
+            return
+        }
         guard pointerDown else { return }
         let current = NSEvent.mouseLocation
         let dx = current.x - dragStartMouse.x
@@ -83,6 +104,11 @@ final class PetWebView: WKWebView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if forwardingToBubble {
+            forwardingToBubble = false
+            super.mouseUp(with: event)
+            return
+        }
         guard pointerDown else { return }
         let wasDragging = isDragging
         pointerDown = false
@@ -94,13 +120,12 @@ final class PetWebView: WKWebView {
             return
         }
 
-        let local = convert(event.locationInWindow, from: nil)
-        let cssX = local.x
-        let cssY = bounds.height - local.y
-        onTap?(cssX, cssY)
+        let pt = cssPoint(from: event)
+        onTap?(pt.x, pt.y)
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        forwardingToBubble = false
         pointerDown = false
         if isDragging {
             isDragging = false
@@ -121,6 +146,10 @@ final class PetWebView: WKWebView {
                 onZoomScroll?(step)
             }
             return
+        }
+        let pt = cssPoint(from: event)
+        if isPointInInteractiveBubble?(pt) == true {
+            onBubbleScroll?()
         }
         super.scrollWheel(with: event)
     }

@@ -105,6 +105,7 @@ html.light body.bg-stage {
   box-shadow: 0 0 0 2px rgba(148, 163, 184, 0.16);
 }
 .state-dot.s-thinking { background: #34d399; box-shadow: 0 0 6px rgba(52, 211, 153, 0.6); }
+.state-dot.s-working  { background: #38bdf8; box-shadow: 0 0 6px rgba(56, 189, 248, 0.65); }
 .state-dot.s-waiting  { background: #fbbf24; box-shadow: 0 0 6px rgba(251, 191, 36, 0.55); }
 .state-dot.s-done     { background: #60a5fa; box-shadow: 0 0 6px rgba(96, 165, 250, 0.55); }
 .state-dot.s-error    { background: #f87171; box-shadow: 0 0 6px rgba(248, 113, 113, 0.6); }
@@ -174,11 +175,25 @@ html.light body.bg-stage {
 }
 
 #stage {
+  position: relative;
   display: block;
   width: 100%;
   height: 100%;
   cursor: pointer;
   background: transparent;
+  z-index: 2;
+}
+
+#props-stage {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+  opacity: 0;
+  display: none;
+  z-index: 6;
 }
 
 #bubble {
@@ -219,6 +234,10 @@ html.light body.bg-stage {
   font-weight: 500;
   border-color: rgba(129, 140, 248, 0.42);
   pointer-events: none;
+}
+#bubble.bot-status.working {
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #e0f2fe;
 }
 
 #zoom-tip {
@@ -426,43 +445,102 @@ html.light .ctrl-select optgroup {
   min-width: 0;
 }
 
-#bubble.bot-reply {
+#bubble.bot-reply,
+#bubble.bot-confirm {
+  display: flex;
+  flex-direction: column;
   text-align: left;
-  width: calc(100% - 20px);
+  width: calc(100% - 16px);
+  padding: 0;
+  border-radius: 14px;
+  pointer-events: auto;
+  overflow: hidden;
+}
+
+#bubble.bot-reply {
   border-color: rgba(129, 140, 248, 0.52);
-  padding: 7px 11px;
 }
 
 #bubble.bot-confirm {
-  text-align: left;
-  width: calc(100% - 20px);
-  background: rgba(56, 36, 12, 0.92);
+  background: rgba(56, 36, 12, 0.94);
   border-color: rgba(251, 191, 36, 0.8);
   color: #fef3c7;
-  padding: 8px 11px;
 }
 
 .b-header {
   display: flex;
   align-items: center;
-  gap: 5px;
-  font-size: 10.5px;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
   font-weight: 600;
-  margin-bottom: 2px;
+  padding: 6px 8px 5px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   color: #a5b4fc;
 }
 
 #bubble.bot-confirm .b-header {
   color: #fde68a;
+  border-bottom-color: rgba(251, 191, 36, 0.22);
 }
 
-.b-body {
-  font-size: 11.5px;
-  line-height: 1.42;
-  display: -webkit-box;
-  -webkit-line-clamp: 4;
-  -webkit-box-orient: vertical;
+.b-close-btn {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 50%;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.08);
+  color: inherit;
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.b-body-wrap {
+  position: relative;
   overflow: hidden;
+}
+
+.bubble-body {
+  max-height: 180px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  white-space: pre-wrap;
+  word-break: break-word;
+  padding: 8px 10px 10px 10px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  user-select: text;
+}
+
+.bubble-body::-webkit-scrollbar {
+  width: 4px;
+}
+
+.bubble-body::-webkit-scrollbar-thumb {
+  background: rgba(165, 180, 252, 0.36);
+  border-radius: 999px;
+}
+
+.b-fade-hint {
+  position: absolute;
+  left: 0;
+  right: 4px;
+  bottom: 0;
+  height: 22px;
+  background: linear-gradient(180deg, rgba(28, 32, 42, 0) 0%, rgba(28, 32, 42, 0.9) 95%);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+#bubble.has-overflow .b-fade-hint {
+  opacity: 1;
 }
 
 #desktop-control-card {

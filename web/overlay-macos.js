@@ -1,13 +1,39 @@
 (() => {
-  const { PersonaCatalog, WebGLRecoveryGuard, MotionDirector, Live2DStage } = window.Live2DPet;
+  const {
+    PersonaCatalog,
+    WebGLRecoveryGuard,
+    MotionDirector,
+    Live2DStage,
+    IdleCuteController,
+    DafeiyuWorkingController,
+  } = window.Live2DPet;
 
   const STATE_MOTION_MAP = {
     idle: ["Idle"],
+    working: ["Working", "Thinking", "Idle"],
     thinking: ["Thinking", "Idle"],
     waiting: ["Waiting", "Idle"],
     done: ["Done", "Idle"],
     error: ["Failed", "Idle"],
   };
+
+  const REPLY_DEFAULT_TTL_MS = 28000;
+  const BUBBLE_RESUME_DELAY_MS = 5000;
+
+  const DEFAULT_DEMO_REPLY_TEXT =
+    "哥哥，v0.3.1 的升级项已经全部整理好啦：\n\n" +
+    "1. 空闲态打滚与卖萌互动\n" +
+    "• 仅在 idle 且可见、未拖拽、菜单关闭时每 10–18 秒随机触发一次\n" +
+    "• 轮换执行中心锚定 360° 翻滚撒娇与歪头眨眼/开心跳跃卖萌微动作\n" +
+    "• 全程严格零气泡，随时拖拽、点触或收到新状态时约 180ms 平滑归零\n\n" +
+    "2. 放大可滚动对话气泡\n" +
+    "• 回复保留上限提升至 1500 字符，完整保留段落换行与列表结构\n" +
+    "• 固定紧凑顶栏配独立「前往 Orca ↗」与「×」关闭按钮，正文点击或滚动不误触窗口\n" +
+    "• 鼠标悬停或滚动时自动暂停消失计时，移开约 5 秒后恢复收起\n\n" +
+    "3. 子 worker 工作中状态与大肥鱼专属动画\n" +
+    "• 识别当前 Bot 名下运行中的子 worker，独立进入 working（工作中）状态\n" +
+    "• 大肥鱼专属「边干大米饭 边敲电脑」双阶段循环已就绪，左侧热气米饭碗、右侧发光小电脑，绝不遮挡眼睛和脸蛋哦！\n\n" +
+    "• 透明区域继续保持 100% 鼠标穿透，不妨碍你正常操作其他窗口。";
 
   const TAP_MOTION_MAP = {
     head: ["TapHead", "TapBody"],
@@ -32,7 +58,11 @@
   class MacosOverlayPetApp {
     constructor() {
       this.canvas = document.getElementById("stage");
+      this.propsSvgEl = document.getElementById("props-stage");
       this.bubbleEl = document.getElementById("bubble");
+      this.bubbleBodyEl = null;
+      this.bubbleOpenBtnEl = null;
+      this.bubbleCloseBtnEl = null;
       this.zoomTipEl = document.getElementById("zoom-tip");
       this.fallbackCardEl = document.getElementById("fallback-card");
       this.fbTitleEl = this.fallbackCardEl.querySelector(".fb-title");
@@ -80,11 +110,16 @@
       });
 
       this.isActive = true;
+      this.isDragging = false;
+      this.isMenuOpen = false;
       this.lastHit = null;
       this.pendingProbe = null;
       this.lastProbeAt = 0;
       this.bubbleTimer = 0;
       this.bubbleLyric = false;
+      this.bubbleHovered = false;
+      this.bubbleAutoHidePaused = false;
+      this.bubbleScrollTimer = 0;
       this.zoomTipTimer = 0;
       this.stageTimers = [];
       this.currentStageIdx = 0;
@@ -109,6 +144,7 @@
       this.lastAppliedState = null;
       this.targetMode = "workspace";
       this.pinnedBotName = "";
+      this.activeWorkerCount = 0;
       this.activeBotMsg = null;
       this.lastDisplayedBotMsgId = "";
       this.bubbleInteractive = false;
@@ -121,10 +157,30 @@
         singDelaySec: 15,
       };
       this.currentZoomPct = 100;
+
+      this.idleCute = IdleCuteController
+        ? new IdleCuteController(this.stage, this.director, {
+            getState: () => this.effectiveState(),
+            isVisible: () => this.isActive && this.modelLoaded,
+            isDragging: () => this.isDragging,
+            isMenuOpen: () => this.isMenuOpen,
+            getSuppressUntil: () => this.suppressFocusUntil,
+          })
+        : null;
+
+      this.dafeiyuWorking = DafeiyuWorkingController
+        ? new DafeiyuWorkingController(this.stage, this.propsSvgEl, {
+            getModelId: () => this.currentModelId,
+            getState: () => this.effectiveState(),
+            isVisible: () => this.isActive && this.modelLoaded,
+            isDragging: () => this.isDragging,
+            isSuppressed: () => Boolean(this.idleCute?.isActive()),
+          })
+        : null;
     }
 
     effectiveState() {
-      if (this.demoState === "working") return "thinking";
+      if (this.demoState === "sing") return "thinking";
       return this.demoState || this.realState || "idle";
     }
 
@@ -132,16 +188,113 @@
       return this.targetMode === "bot" && !this.demoState;
     }
 
-    hideBubble() {
+    syncZoomCssVar(pct) {
+      const z = Math.max(0.6, Math.min(1.6, (Number(pct) || 100) / 100));
+      document.documentElement?.style?.setProperty?.("--pet-zoom", String(+z.toFixed(3)));
+    }
+
+    syncBubbleBounds() {
+      if (this.bubbleInteractive && this.bubbleEl.classList.contains("visible")) {
+        const rect = this.bubbleEl.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          postToSwift({
+            type: "bubbleBounds",
+            visible: true,
+            x: rect.left,
+            y: rect.top,
+            w: rect.width,
+            h: rect.height,
+          });
+          return;
+        }
+      }
+      postToSwift({ type: "bubbleBounds", visible: false });
+    }
+
+    updateBubbleOverflowState() {
+      const body = this.bubbleBodyEl;
+      if (!body || !this.bubbleInteractive) {
+        this.bubbleEl.classList.remove("has-overflow");
+        return;
+      }
+      const sh = Number(body.scrollHeight) || 0;
+      const ch = Number(body.clientHeight) || 0;
+      const st = Number(body.scrollTop) || 0;
+      const hasOverflow = sh > ch + 2 && st + ch < sh - 4;
+      this.bubbleEl.classList.toggle("has-overflow", hasOverflow);
+    }
+
+    clearBubbleTimer() {
       if (this.bubbleTimer) {
         clearTimeout(this.bubbleTimer);
         this.bubbleTimer = 0;
       }
+      if (this.bubbleScrollTimer) {
+        clearTimeout(this.bubbleScrollTimer);
+        this.bubbleScrollTimer = 0;
+      }
+    }
+
+    scheduleBubbleAutoHide(durationMs) {
+      this.clearBubbleTimer();
+      this.bubbleAutoHidePaused = false;
+      if (this.activeBotMsg?.kind === "confirm" || !(durationMs > 0)) return;
+      this.bubbleTimer = setTimeout(() => {
+        this.bubbleTimer = 0;
+        this.hideBubble();
+      }, durationMs);
+    }
+
+    pauseBubbleAutoHide() {
+      if (!this.bubbleInteractive || this.activeBotMsg?.kind === "confirm") return;
+      this.clearBubbleTimer();
+      this.bubbleAutoHidePaused = true;
+    }
+
+    resumeBubbleAutoHide(delayMs = BUBBLE_RESUME_DELAY_MS) {
+      if (!this.bubbleInteractive || this.activeBotMsg?.kind === "confirm") return;
+      if (this.bubbleHovered) return;
+      this.scheduleBubbleAutoHide(delayMs);
+    }
+
+    handleBubbleScrollEvent() {
+      this.updateBubbleOverflowState();
+      if (!this.bubbleInteractive || this.activeBotMsg?.kind === "confirm") return;
+      this.pauseBubbleAutoHide();
+      if (!this.bubbleHovered) {
+        if (this.bubbleScrollTimer) clearTimeout(this.bubbleScrollTimer);
+        this.bubbleScrollTimer = setTimeout(() => {
+          this.bubbleScrollTimer = 0;
+          if (!this.bubbleHovered && this.bubbleInteractive && this.activeBotMsg?.kind !== "confirm") {
+            this.scheduleBubbleAutoHide(BUBBLE_RESUME_DELAY_MS);
+          }
+        }, 600);
+      }
+    }
+
+    hideBubble() {
+      this.clearBubbleTimer();
       this.bubbleLyric = false;
       this.bubbleInteractive = false;
+      this.bubbleHovered = false;
+      this.bubbleAutoHidePaused = false;
       this.activeBotMsg = null;
+      this.bubbleBodyEl = null;
+      this.bubbleOpenBtnEl = null;
+      this.bubbleCloseBtnEl = null;
       this.bubbleKind = "";
-      this.bubbleEl.classList.remove("visible", "lyric", "bot-reply", "bot-confirm", "bot-status", "interactive");
+      this.bubbleEl.style.top = "";
+      this.bubbleEl.classList.remove(
+        "visible",
+        "lyric",
+        "bot-reply",
+        "bot-confirm",
+        "bot-status",
+        "working",
+        "interactive",
+        "has-overflow"
+      );
+      this.syncBubbleBounds();
     }
 
     showBotStatusPill(state) {
@@ -149,27 +302,46 @@
         return;
       }
       const botLabel = this.pinnedBotName ? this.pinnedBotName : "Bot";
+      const workerSuffix =
+        this.activeWorkerCount > 1 ? ` (${this.activeWorkerCount})` : "";
       const text =
         state === "thinking"
           ? `${botLabel} · 思考中…`
-          : state === "error"
-            ? `${botLabel} · 执行异常`
-            : "";
+          : state === "working"
+            ? `${botLabel} · 工作中${workerSuffix}…`
+            : state === "error"
+              ? `${botLabel} · 执行异常`
+              : "";
       if (!text) {
         if (this.bubbleKind === "status") this.hideBubble();
         return;
       }
+      this.clearBubbleTimer();
       this.bubbleLyric = false;
       this.bubbleInteractive = false;
+      this.bubbleHovered = false;
+      this.bubbleAutoHidePaused = false;
       this.activeBotMsg = null;
+      this.bubbleBodyEl = null;
+      this.bubbleOpenBtnEl = null;
+      this.bubbleCloseBtnEl = null;
       this.bubbleKind = "status";
       this.bubbleEl.textContent = text;
-      this.bubbleEl.classList.remove("lyric", "bot-reply", "bot-confirm", "interactive");
+      this.bubbleEl.classList.remove(
+        "lyric",
+        "bot-reply",
+        "bot-confirm",
+        "interactive",
+        "has-overflow"
+      );
+      this.bubbleEl.classList.toggle("working", state === "working");
       this.bubbleEl.classList.add("visible", "bot-status");
-      if (this.bubbleTimer) {
-        clearTimeout(this.bubbleTimer);
-        this.bubbleTimer = 0;
+      if (this.stage?.getArtScreenBounds) {
+        const art = this.stage.getArtScreenBounds();
+        const pillTop = Math.max(14, Math.round(art.top - 42));
+        this.bubbleEl.style.top = `${pillTop}px`;
       }
+      this.syncBubbleBounds();
     }
 
     showBubble(text, durationMs = 3200, { isLyric = false } = {}) {
@@ -178,18 +350,29 @@
       if (this.activeBotMsg?.kind === "confirm" && !isLyric) {
         return;
       }
+      this.clearBubbleTimer();
       this.bubbleLyric = Boolean(isLyric);
       this.bubbleInteractive = false;
+      this.bubbleHovered = false;
+      this.bubbleAutoHidePaused = false;
       this.activeBotMsg = null;
+      this.bubbleBodyEl = null;
+      this.bubbleOpenBtnEl = null;
+      this.bubbleCloseBtnEl = null;
       this.bubbleKind = isLyric ? "lyric" : "chatter";
       this.bubbleEl.textContent = text;
-      this.bubbleEl.classList.remove("bot-reply", "bot-confirm", "bot-status", "interactive");
+      this.bubbleEl.style.top = "";
+      this.bubbleEl.classList.remove(
+        "bot-reply",
+        "bot-confirm",
+        "bot-status",
+        "working",
+        "interactive",
+        "has-overflow"
+      );
       this.bubbleEl.classList.toggle("lyric", this.bubbleLyric);
       this.bubbleEl.classList.add("visible");
-      if (this.bubbleTimer) {
-        clearTimeout(this.bubbleTimer);
-        this.bubbleTimer = 0;
-      }
+      this.syncBubbleBounds();
       if (durationMs > 0) {
         this.bubbleTimer = setTimeout(() => {
           this.bubbleTimer = 0;
@@ -200,62 +383,118 @@
       }
     }
 
-    showConversationBubble(msg, durationMs = 12000) {
+    triggerOpenTargetFromBubble() {
+      const msg = this.activeBotMsg;
+      if (!msg) return;
+      postToSwift({
+        type: "openTarget",
+        workspaceId: msg.workspaceId || "",
+        sessionId: msg.sessionId || "",
+        botName: msg.botName || "",
+      });
+      if (msg.kind === "reply") {
+        this.hideBubble();
+      }
+    }
+
+    showConversationBubble(msg, durationMs = REPLY_DEFAULT_TTL_MS) {
       if (!msg || !msg.text) return;
+      this.clearBubbleTimer();
       this.bubbleLyric = false;
       this.activeBotMsg = msg;
       this.bubbleInteractive = true;
+      this.bubbleHovered = false;
+      this.bubbleAutoHidePaused = false;
       this.bubbleKind = msg.kind === "confirm" ? "confirm" : "reply";
       this.bubbleEl.textContent = "";
 
       const header = document.createElement("div");
       header.className = "b-header";
+
+      const titleWrap = document.createElement("span");
+      titleWrap.className = "b-title";
       if (msg.kind === "confirm") {
         const dot = document.createElement("span");
         dot.className = "b-dot";
-        header.appendChild(dot);
+        titleWrap.appendChild(dot);
         const title = document.createElement("span");
         title.textContent = `需要确认 · ${msg.botName || "Bot"}`;
-        header.appendChild(title);
+        titleWrap.appendChild(title);
       } else {
         const title = document.createElement("span");
         title.textContent = `💬 ${msg.botName || "Bot"} 回复`;
-        header.appendChild(title);
+        titleWrap.appendChild(title);
       }
+      header.appendChild(titleWrap);
+
+      const actions = document.createElement("div");
+      actions.className = "b-actions";
+
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "b-action-btn b-open-btn";
+      openBtn.textContent = msg.kind === "confirm" ? "前往 Orca 确认 ↗" : "前往 Orca ↗";
+      openBtn.addEventListener?.("click", (e) => {
+        e?.stopPropagation?.();
+        this.triggerOpenTargetFromBubble();
+      });
+      actions.appendChild(openBtn);
+
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "b-close-btn";
+      closeBtn.setAttribute?.("aria-label", "关闭气泡");
+      closeBtn.textContent = "×";
+      closeBtn.addEventListener?.("click", (e) => {
+        e?.stopPropagation?.();
+        this.hideBubble();
+      });
+      actions.appendChild(closeBtn);
+
+      header.appendChild(actions);
       this.bubbleEl.appendChild(header);
 
+      const bodyWrap = document.createElement("div");
+      bodyWrap.className = "b-body-wrap";
+
       const body = document.createElement("div");
-      body.className = "b-body";
+      body.className = "bubble-body";
       body.textContent = msg.text;
-      this.bubbleEl.appendChild(body);
+      body.addEventListener?.("click", (e) => {
+        e?.stopPropagation?.();
+      });
+      body.addEventListener?.("scroll", () => {
+        this.handleBubbleScrollEvent();
+      });
+      bodyWrap.appendChild(body);
 
-      if (msg.kind === "confirm") {
-        const cta = document.createElement("div");
-        cta.className = "b-cta";
-        cta.textContent = "点击前往 Orca 确认 →";
-        this.bubbleEl.appendChild(cta);
-      }
+      const fadeHint = document.createElement("div");
+      fadeHint.className = "b-fade-hint";
+      bodyWrap.appendChild(fadeHint);
 
-      this.bubbleEl.classList.remove("lyric", "bot-reply", "bot-confirm", "bot-status");
+      this.bubbleEl.appendChild(bodyWrap);
+      this.bubbleBodyEl = body;
+      this.bubbleOpenBtnEl = openBtn;
+      this.bubbleCloseBtnEl = closeBtn;
+
+      this.bubbleEl.style.top = "";
+      this.bubbleEl.classList.remove("lyric", "bot-reply", "bot-confirm", "bot-status", "working");
       this.bubbleEl.classList.add(
         "visible",
         "interactive",
         msg.kind === "confirm" ? "bot-confirm" : "bot-reply"
       );
 
-      if (this.bubbleTimer) {
-        clearTimeout(this.bubbleTimer);
-        this.bubbleTimer = 0;
-      }
+      this.updateBubbleOverflowState();
+      this.syncBubbleBounds();
+      setTimeout(() => {
+        this.updateBubbleOverflowState();
+        this.syncBubbleBounds();
+      }, 30);
+
       const ttl = msg.kind === "confirm" ? 0 : durationMs;
       if (ttl > 0) {
-        this.bubbleTimer = setTimeout(() => {
-          this.bubbleTimer = 0;
-          this.bubbleInteractive = false;
-          this.activeBotMsg = null;
-          this.bubbleKind = "";
-          this.bubbleEl.classList.remove("visible", "bot-reply", "bot-confirm", "interactive");
-        }, ttl);
+        this.scheduleBubbleAutoHide(ttl);
       }
     }
 
@@ -367,6 +606,30 @@
     enterStateBehavior(state, { forceWorking = false } = {}) {
       this.clearThinkingTimers();
       this.director.clearScript();
+      if (state !== "idle") {
+        this.idleCute?.interrupt(180);
+      }
+
+      if (state === "working") {
+        if (this.bubbleKind === "chatter" || this.bubbleKind === "lyric") {
+          this.hideBubble();
+        }
+        this.showBotStatusPill("working");
+        if (this.currentModelId === "ds-h-v3") {
+          // Keep ds-h-v3 base maid+spoon rig active so DafeiyuWorkingController drives rice+laptop.
+          void this.director.startGroup(["Idle"], { kind: "state", slot: "working" });
+        } else {
+          void this.director.startGroup(STATE_MOTION_MAP.working, {
+            kind: "state",
+            slot: "working",
+          });
+        }
+        this.dafeiyuWorking?.tick();
+        this.idleCute?.syncEligibility();
+        return;
+      }
+
+      this.dafeiyuWorking?.tick();
 
       if (this.isBotFollowMode()) {
         if (this.bubbleKind === "chatter" || this.bubbleKind === "lyric") {
@@ -381,6 +644,7 @@
           kind: "state",
           slot: state,
         });
+        this.idleCute?.syncEligibility();
         return;
       }
 
@@ -435,14 +699,17 @@
         return;
       }
 
-      const pool = this.personas.getStatePool(state, 0);
-      if (pool) {
-        this.showBubble(this.personas.pickLine(pool), 3200);
+      if (state !== "idle") {
+        const pool = this.personas.getStatePool(state, 0);
+        if (pool) {
+          this.showBubble(this.personas.pickLine(pool), 3200);
+        }
       }
       void this.director.startGroup(STATE_MOTION_MAP[state] || ["Idle"], {
         kind: "state",
         slot: state,
       });
+      this.idleCute?.syncEligibility();
     }
 
     handleMotionFinished(req) {
@@ -483,6 +750,8 @@
             slot: eff,
           });
         }
+      } else if (req.kind === "idle_cute" && eff === "idle") {
+        void this.director.startGroup(["Idle"], { kind: "state", slot: "idle" });
       }
     }
 
@@ -521,6 +790,8 @@
         this.currentModelUrl = modelUrl;
         this.currentModelId = modelId || this.currentModelId;
         this.modelLoaded = true;
+        this.dafeiyuWorking?.forceClear();
+        this.idleCute?.interrupt(0);
         this.hideFallback();
         this.stage.syncTickers(this.isActive, this.settings.maxFps);
         this.stage.resizeToViewport();
@@ -540,12 +811,10 @@
 
         const eff = this.effectiveState();
         this.lastAppliedState = eff;
-        if (this.demoState === "working") {
+        if (this.demoState === "sing") {
           this.enterStateBehavior("thinking", { forceWorking: true });
         } else if (eff === "idle") {
-          if (!this.isBotFollowMode()) {
-            this.showBubble("桌宠上线啦~ 右键可切换模式与模型", 3000);
-          }
+          this.idleCute?.syncEligibility();
         } else {
           this.enterStateBehavior(eff);
         }
@@ -595,6 +864,10 @@
       }
       if (typeof payload.pinnedBotName === "string") {
         this.pinnedBotName = payload.pinnedBotName;
+      }
+      const prevWorkerCount = this.activeWorkerCount;
+      if (typeof payload.activeWorkerCount === "number" && Number.isFinite(payload.activeWorkerCount)) {
+        this.activeWorkerCount = Math.max(0, Math.round(payload.activeWorkerCount));
       }
       const switchedTarget =
         this.targetMode !== prevTargetMode || this.pinnedBotName !== prevBotName;
@@ -653,6 +926,8 @@
         if (!this.demoState && (eff !== this.lastAppliedState || (switchedTarget && this.isBotFollowMode()))) {
           this.lastAppliedState = eff;
           this.enterStateBehavior(eff);
+        } else if (!this.demoState && eff === "working" && prevWorkerCount !== this.activeWorkerCount) {
+          this.showBotStatusPill("working");
         } else if (
           !this.isBotFollowMode() &&
           personaChanged &&
@@ -690,15 +965,22 @@
         this.lastDisplayedBotMsgId = incomingBotMsg.id;
         this.showConversationBubble(
           incomingBotMsg,
-          incomingBotMsg.kind === "confirm" ? 0 : 12000
+          incomingBotMsg.kind === "confirm" ? 0 : REPLY_DEFAULT_TTL_MS
         );
       } else if (!this.demoState && !incomingBotMsg && this.activeBotMsg?.kind === "confirm") {
         this.lastDisplayedBotMsgId = "";
         this.hideBubble();
-        if (this.isBotFollowMode() && (this.effectiveState() === "thinking" || this.effectiveState() === "error")) {
+        if (
+          this.isBotFollowMode() &&
+          (this.effectiveState() === "thinking" ||
+            this.effectiveState() === "working" ||
+            this.effectiveState() === "error")
+        ) {
           this.showBotStatusPill(this.effectiveState());
         }
       }
+      this.idleCute?.syncEligibility();
+      this.dafeiyuWorking?.tick();
     }
 
     evaluateHitAtNormalized(lx, ly) {
@@ -728,8 +1010,61 @@
         if (!this.isActive) {
           this.director.pauseScript();
           this.pendingProbe = null;
+          this.idleCute?.interrupt(0);
+          this.dafeiyuWorking?.forceClear();
+        } else {
+          this.idleCute?.syncEligibility();
+          this.dafeiyuWorking?.tick();
         }
         this.stage.syncTickers(this.isActive, this.settings.maxFps);
+      };
+      window.__setPetDragging = (dragging) => {
+        this.isDragging = Boolean(dragging);
+        if (this.isDragging) {
+          this.idleCute?.interrupt(180);
+          this.dafeiyuWorking?.tick();
+        } else {
+          this.idleCute?.syncEligibility();
+          this.dafeiyuWorking?.tick();
+        }
+      };
+      window.__setPetMenuOpen = (open) => {
+        this.isMenuOpen = Boolean(open);
+        if (this.isMenuOpen) {
+          this.idleCute?.interrupt(180);
+        } else {
+          this.idleCute?.syncEligibility();
+        }
+      };
+      window.__setBubbleHovered = (hovered) => {
+        const next = Boolean(hovered);
+        if (next === this.bubbleHovered) return;
+        this.bubbleHovered = next;
+        if (next) {
+          this.pauseBubbleAutoHide();
+        } else {
+          this.resumeBubbleAutoHide(BUBBLE_RESUME_DELAY_MS);
+        }
+      };
+      window.__onBubbleUserScroll = () => {
+        this.handleBubbleScrollEvent();
+      };
+      window.__macBubbleAction = (action) => {
+        if (!action || typeof action !== "object") return;
+        if (action.close === true) {
+          this.hideBubble();
+          return;
+        }
+        if (typeof action.hover === "boolean") {
+          window.__setBubbleHovered(action.hover);
+        }
+        if (typeof action.deltaY === "number" && Number.isFinite(action.deltaY) && this.bubbleBodyEl) {
+          this.bubbleBodyEl.scrollTop = Math.max(
+            0,
+            (Number(this.bubbleBodyEl.scrollTop) || 0) + action.deltaY
+          );
+          this.handleBubbleScrollEvent();
+        }
       };
       window.__macPointerTick = (gx, gy, lx, ly, inside) => {
         const sym = this.stage.computeSymmetricGaze(gx, gy, lx, ly);
@@ -740,6 +1075,8 @@
           this.isActive &&
           this.stage.isReady &&
           !this.director.focusSuppressed &&
+          !this.idleCute?.isActive() &&
+          !this.dafeiyuWorking?.isActive() &&
           Date.now() >= this.suppressFocusUntil
         ) {
           this.stage.applyGaze(this.gazeX, this.gazeY);
@@ -770,14 +1107,19 @@
       window.__onZoomChanged = (_zoom, pct) => {
         if (typeof pct === "number" && Number.isFinite(pct)) {
           this.currentZoomPct = Math.round(pct);
+          this.syncZoomCssVar(this.currentZoomPct);
           this.showZoomToast(this.currentZoomPct);
         }
         this.stage.resizeToViewport();
+        this.updateBubbleOverflowState();
+        this.syncBubbleBounds();
       };
       window.__syncZoomPct = (pct) => {
         if (typeof pct === "number" && Number.isFinite(pct)) {
           this.currentZoomPct = Math.round(pct);
+          this.syncZoomCssVar(this.currentZoomPct);
         }
+        this.syncBubbleBounds();
       };
       window.__macTapAt = (x, y) => {
         if (
@@ -785,19 +1127,16 @@
           this.bubbleEl.classList.contains("visible") &&
           this.pointInRect(this.bubbleEl, x, y)
         ) {
-          const msg = this.activeBotMsg;
-          postToSwift({
-            type: "openTarget",
-            workspaceId: msg?.workspaceId || "",
-            sessionId: msg?.sessionId || "",
-            botName: msg?.botName || "",
-          });
-          if (msg?.kind === "reply") {
+          if (this.bubbleCloseBtnEl && this.pointInRect(this.bubbleCloseBtnEl, x, y)) {
             this.hideBubble();
+          } else if (this.bubbleOpenBtnEl && this.pointInRect(this.bubbleOpenBtnEl, x, y)) {
+            this.triggerOpenTargetFromBubble();
           }
+          // Clicking .bubble-body or header title intentionally does nothing.
           return;
         }
         if (!this.stage.isReady) return;
+        this.idleCute?.interrupt(180);
         const rect = this.canvas.getBoundingClientRect();
         const part = this.stage.classifyTap(x - rect.left, y - rect.top);
         if (!this.isBotFollowMode()) {
@@ -813,16 +1152,35 @@
       window.__macTriggerDemo = (state, text, botName) => {
         if (!state || state === "clear") {
           this.demoState = null;
-          if (this.activeBotMsg?.kind === "confirm" || this.activeBotMsg?.kind === "reply") {
+          if (
+            this.activeBotMsg?.kind === "confirm" ||
+            this.activeBotMsg?.kind === "reply" ||
+            this.bubbleKind === "status"
+          ) {
             this.hideBubble();
           }
           this.lastDisplayedBotMsgId = "";
           const next = this.realState || "idle";
           this.lastAppliedState = next;
           if (this.stage.isReady) this.enterStateBehavior(next);
+          this.dafeiyuWorking?.tick();
+          this.idleCute?.syncEligibility();
+          return;
+        }
+        if (state === "playful" || state === "cute" || state === "roll") {
+          this.demoState = null;
+          this.clearThinkingTimers();
+          this.director.clearScript();
+          if (this.bubbleKind === "chatter" || this.bubbleKind === "lyric" || this.bubbleKind === "status") {
+            this.hideBubble();
+          }
+          const mode = state === "roll" ? "roll" : state === "cute" ? "cute" : "auto";
+          this.idleCute?.triggerNow(mode);
+          this.dafeiyuWorking?.forceClear();
           return;
         }
         if (state === "confirm") {
+          this.idleCute?.interrupt(180);
           this.demoState = "waiting";
           this.lastAppliedState = "waiting";
           if (this.stage.isReady) {
@@ -840,16 +1198,18 @@
               botName: botName || "小助手",
               text:
                 text ||
-                "v0.3.0 检查全部通过，请确认是否继续发布？点击气泡前往 Orca 拍板 →",
+                "v0.3.1 检查全部通过，请确认是否继续发布？点击右上角按钮前往 Orca 拍板。",
               requiresAttention: true,
               workspaceId: "",
               sessionId: "",
             },
             0
           );
+          this.dafeiyuWorking?.tick();
           return;
         }
         if (state === "reply") {
+          this.idleCute?.interrupt(180);
           this.demoState = "done";
           this.lastAppliedState = "done";
           if (this.stage.isReady) {
@@ -865,23 +1225,43 @@
               id: `demo-reply-${Date.now()}`,
               kind: "reply",
               botName: botName || "小助手",
-              text:
-                text ||
-                "哥哥，macOS 原生透明悬浮壳已完成编译，三模式切换与像素穿透全部自测通过啦！",
+              text: text || DEFAULT_DEMO_REPLY_TEXT,
               requiresAttention: false,
               workspaceId: "",
               sessionId: "",
             },
-            12000
+            REPLY_DEFAULT_TTL_MS
           );
+          this.dafeiyuWorking?.tick();
           return;
         }
+        if (state === "working") {
+          this.idleCute?.interrupt(180);
+          this.demoState = "working";
+          this.lastAppliedState = "working";
+          if (this.stage.isReady) {
+            this.enterStateBehavior("working");
+          }
+          return;
+        }
+        if (state === "sing") {
+          this.idleCute?.interrupt(180);
+          this.demoState = "sing";
+          this.lastAppliedState = "thinking";
+          if (this.stage.isReady) {
+            this.enterStateBehavior("thinking", { forceWorking: true });
+          }
+          this.dafeiyuWorking?.tick();
+          return;
+        }
+        this.idleCute?.interrupt(180);
         this.demoState = state;
         const eff = this.effectiveState();
         this.lastAppliedState = eff;
         if (this.stage.isReady) {
-          this.enterStateBehavior(eff, { forceWorking: state === "working" });
+          this.enterStateBehavior(eff);
         }
+        this.dafeiyuWorking?.tick();
       };
       window.__macProbePoint = (lx, ly) => {
         const res = this.evaluateHitAtNormalized(lx, ly);
@@ -897,24 +1277,72 @@
       };
       window.__macGetHealth = () => {
         const visible = this.bubbleEl.classList.contains("visible");
+        const body = this.bubbleBodyEl;
+        const sh = visible && body ? Number(body.scrollHeight) || 0 : 0;
+        const ch = visible && body ? Number(body.clientHeight) || 0 : 0;
+        const st = visible && body ? Number(body.scrollTop) || 0 : 0;
+        let bubbleRect = null;
+        if (visible && this.bubbleInteractive) {
+          const r = this.bubbleEl.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) {
+            bubbleRect = {
+              x: Math.round(r.left),
+              y: Math.round(r.top),
+              w: Math.round(r.width),
+              h: Math.round(r.height),
+            };
+          }
+        }
+        const cuteStatus = this.idleCute?.getStatus?.() || {
+          active: false,
+          act: "",
+          count: 0,
+          rotationDeg: 0,
+        };
+        const workStatus = this.dafeiyuWorking?.getStatus?.() || {
+          active: false,
+          phase: "",
+          propsMounted: false,
+        };
         return {
           modelId: this.currentModelId,
           modelLoaded: this.modelLoaded,
           webglActive: this.isActive,
           webglErrorCount: this.webglErrorCount,
           effectiveState: this.effectiveState(),
+          activeWorkerCount: this.activeWorkerCount,
           zoomPct: this.currentZoomPct,
           targetMode: this.targetMode,
           pinnedBotName: this.pinnedBotName,
           bubbleVisible: visible,
           bubbleText: visible ? (this.bubbleEl.textContent || "") : "",
           bubbleKind: visible ? this.bubbleKind : "",
+          bubbleScrollHeight: Math.round(sh),
+          bubbleClientHeight: Math.round(ch),
+          bubbleScrollTop: Math.round(st),
+          bubbleHasOverflow: this.bubbleEl.classList.contains("has-overflow"),
+          bubbleAutoHidePaused: this.bubbleAutoHidePaused,
+          bubbleHovered: this.bubbleHovered,
+          bubbleRect,
+          idleCuteActive: Boolean(cuteStatus.active),
+          idleCuteAct: cuteStatus.act || "",
+          idleCuteCount: cuteStatus.count || 0,
+          modelRotationDeg: cuteStatus.rotationDeg || 0,
+          workingAnimActive: Boolean(workStatus.active),
+          workingPhase: workStatus.phase || "",
+          workingPropsMounted: Boolean(workStatus.propsMounted),
         };
       };
     }
 
     boot() {
       this.bindWindowHooks();
+      this.bubbleEl.addEventListener?.("mouseenter", () => {
+        window.__setBubbleHovered?.(true);
+      });
+      this.bubbleEl.addEventListener?.("mouseleave", () => {
+        window.__setBubbleHovered?.(false);
+      });
       this.webglGuard.install();
 
       const checks = Live2DStage.checkRuntimeCapabilities();
@@ -934,9 +1362,13 @@
               this.director.pauseScript();
               return;
             }
+            this.idleCute?.tick();
+            this.dafeiyuWorking?.tick();
             if (
               this.hasGaze &&
               !this.director.focusSuppressed &&
+              !this.idleCute?.isActive() &&
+              !this.dafeiyuWorking?.isActive() &&
               Date.now() >= this.suppressFocusUntil
             ) {
               this.stage.applyGaze(this.gazeX, this.gazeY);
@@ -960,7 +1392,9 @@
           },
           {
             retina: true,
-            bottomPadding: 8,
+            bottomPadding: 12,
+            fitWidthRatio: 0.68,
+            fitHeightRatio: 0.53,
             getViewportSize: () => ({
               width: Math.max(160, Math.round(window.innerWidth)),
               height: Math.max(180, Math.round(window.innerHeight)),

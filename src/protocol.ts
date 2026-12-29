@@ -53,6 +53,10 @@ declare module 'orca' {
       input: { state: DemoStateCommand; text?: string; botName?: string }
       output: { ok: boolean }
     }
+    'pet.interactOverlayBubble': {
+      input: { deltaY?: number; hover?: boolean; close?: boolean }
+      output: { ok: boolean }
+    }
     'pet.getOverlayHealth': {
       input: Record<string, never> | undefined
       output: MacosOverlayStatusSnapshot & {
@@ -64,6 +68,21 @@ declare module 'orca' {
         bubbleVisible?: boolean
         bubbleText?: string
         bubbleKind?: string
+        bubbleScrollHeight?: number
+        bubbleClientHeight?: number
+        bubbleScrollTop?: number
+        bubbleHasOverflow?: boolean
+        bubbleAutoHidePaused?: boolean
+        bubbleHovered?: boolean
+        bubbleRect?: { x: number; y: number; w: number; h: number } | null
+        idleCuteActive?: boolean
+        idleCuteAct?: string
+        idleCuteCount?: number
+        modelRotationDeg?: number
+        workingAnimActive?: boolean
+        workingPhase?: string
+        workingPropsMounted?: boolean
+        activeWorkerCount?: number
       }
     }
     'pet.probeOverlayHit': {
