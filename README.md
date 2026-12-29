@@ -38,16 +38,16 @@ Orca 会展示插件请求的最小权限清单与审批指纹（`agent:read`、
 #### 开始使用
 - 点击 Orca **底部状态栏的 `Live2D` 图标**（或在命令面板执行 `Live2D Pet: Open / Toggle Right Sidebar Panel`）即可展开/收起右侧栏看板娘；
 - 首次选中某个模型时，侧栏内会直接展示下载进度条与校验状态，缓存完成后自动渲染并支持离线使用；
-- 国内网络拉取 GitHub Release 较慢时，可在 **Settings → Plugins → Live2D Pet** 中填写可选的「GitHub HTTPS 下载镜像前缀」（例如 `https://ghfast.top/`），**仍严格强制 HTTPS 与源码硬编码 SHA-256 校验**。
+- 国内网络拉取 GitHub Release 较慢时，可在 **Settings → Plugins → Live2D Pet** 中填写可选的「GitHub HTTPS 下载镜像前缀」（例如实测高速可用的 `https://cdn.gh-proxy.com/`，备选 `https://hk.gh-proxy.org/`），**仍严格强制 HTTPS 与源码硬编码 SHA-256 校验**。
 
 ### 三、模型库（全部支持侧栏离线缓存）
 
 | 模型 ID | 角色说明 | 来源与校验 |
 | --- | --- | --- |
-| `ds-h-v3` | **大肥鱼 ds-h-v3**（支持 `Working` 唱歌循环与同步歌词） | 上游 Release · 硬编码 SHA-256 |
-| `gemini-little` | **Gemini · 紫发猫耳与星星**（~24.9 MB） | 上游 Release · 硬编码 SHA-256 |
-| `claude-little` | **Claude · 橙发读书**（~11.8 MB） | 上游 Release · 硬编码 SHA-256 |
-| `gpt-little` | **GPT · 白发龙角与云朵**（~30.9 MB） | 上游 Release · 硬编码 SHA-256 |
+| `ds-h-v3` | **大肥鱼 ds-h-v3**（~34.1 MB，支持 `Working` 唱歌循环与同步歌词） | 上游 Release · 硬编码 SHA-256 |
+| `gemini-little` | **Gemini · 紫发猫耳与星星**（~9.7 MB） | 上游 Release · 硬编码 SHA-256 |
+| `claude-little` | **Claude · 橙发读书**（~6.9 MB） | 上游 Release · 硬编码 SHA-256 |
+| `gpt-little` | **GPT · 白发龙角与云朵**（~15.3 MB） | 上游 Release · 硬编码 SHA-256 |
 | `hiyori` / `haru` / `mao` / `mark` / `natori` | **5 款 Live2D 官方示例** | Worker 经 jsDelivr / GitHub raw 缓存到本地离线目录 |
 | `custom` | **自定义模型**（本地 `.model3.json` / 模型目录 / `https://` 地址） | 本机目录只读白名单校验 / HTTPS Worker 缓存 |
 

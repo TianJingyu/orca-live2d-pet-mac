@@ -111,7 +111,7 @@ describe('displayMode and state mapping', () => {
 
 describe('web/panel-asset-bridge.js virtual offline proxy', () => {
   test('parses virtual URLs and reassembles multi-chunk assets via fetch and XHR', async () => {
-    const payload = Buffer.alloc(1024 * 600)
+    const payload = Buffer.alloc(1024 * 800)
     for (let i = 0; i < payload.length; i++) payload[i] = (i * 17) & 0xff
 
     const requests: unknown[] = []
@@ -144,6 +144,8 @@ describe('web/panel-asset-bridge.js virtual offline proxy', () => {
       atob: (b64: string) => Buffer.from(b64, 'base64').toString('binary'),
       btoa: (bin: string) => Buffer.from(bin, 'binary').toString('base64'),
       Uint8Array,
+      setTimeout,
+      clearTimeout,
       HTMLImageElement: undefined
     }
     fakeWindow.window = fakeWindow
@@ -155,6 +157,9 @@ describe('web/panel-asset-bridge.js virtual offline proxy', () => {
         parseVirtualModelUrl: (u: string) => { slot: string; path: string } | null
         new (fn: (name: string, input: { slot: string; path: string; offset: number; length: number }) => Promise<unknown>): {
           install: () => void
+          cache: Map<string, unknown>
+          pruneExceptSlot: (slot: string) => void
+          pruneSlot: (slot: string) => void
         }
       }
     }).PanelAssetBridge
@@ -181,9 +186,17 @@ describe('web/panel-asset-bridge.js virtual offline proxy', () => {
     )
     assert.equal(PanelAssetBridge.parseVirtualModelUrl('https://example.com/a.png'), null)
 
+    let simulatedRateLimit = true
     const bridge = new PanelAssetBridge(async (name, input) => {
       requests.push({ name, offset: input.offset, length: input.length })
       assert.equal(name, 'model.readAsset')
+      if (simulatedRateLimit && input.offset > 0) {
+        simulatedRateLimit = false
+        const err = new Error('请求过多') as Error & { code: string; retryAfterMs: number }
+        err.code = 'rate_limited'
+        err.retryAfterMs = 10
+        throw err
+      }
       const chunkLen = Math.min(input.length, payload.length - input.offset)
       const slice = payload.subarray(input.offset, input.offset + chunkLen)
       return {
@@ -203,7 +216,7 @@ describe('web/panel-asset-bridge.js virtual offline proxy', () => {
     assert.equal(resp.status, 200)
     const got = Buffer.from(await resp.arrayBuffer())
     assert.deepEqual(got, payload)
-    assert.equal(requests.length, 2)
+    assert.equal(requests.length, 3)
 
     const xhrData = await new Promise<Buffer>((resolvePromise, reject) => {
       const xhr = new FakeXHR() as FakeXHR & {
@@ -220,7 +233,15 @@ describe('web/panel-asset-bridge.js virtual offline proxy', () => {
     })
     assert.deepEqual(xhrData, payload)
     // Served from cache on XHR call; no extra RPCs!
-    assert.equal(requests.length, 2)
+    assert.equal(requests.length, 3)
+
+    // Generational pruning keeps the active slot intact while releasing other slots.
+    bridge.cache.set('old-slot::a.png', { bytes: new Uint8Array([1]) })
+    bridge.pruneExceptSlot('ds-h-v3')
+    assert.equal(bridge.cache.has('old-slot::a.png'), false)
+    assert.equal(bridge.cache.has('ds-h-v3::ds-h-v3.moc3'), true)
+    bridge.pruneSlot('ds-h-v3')
+    assert.equal(bridge.cache.has('ds-h-v3::ds-h-v3.moc3'), false)
   })
 })
 

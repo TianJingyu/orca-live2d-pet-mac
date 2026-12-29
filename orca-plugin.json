@@ -166,7 +166,7 @@
         "description": "Optional https:// mirror prefix for downloading community model packs, official samples (via GitHub raw), or the Windows overlay shell. HTTPS-only and pinned SHA-256 verification remain strictly enforced. 国内拉取较慢时可填 https:// 加速前缀，仍强制 HTTPS 与源码固定 SHA-256 校验。",
         "type": "string",
         "default": "",
-        "placeholder": "https://ghfast.top/"
+        "placeholder": "https://cdn.gh-proxy.com/"
       }
     ],
     "events": [

@@ -530,22 +530,29 @@
         percent: 30,
       });
 
-      this.assetBridge.resetCache();
+      const nextSlot = PanelAssetBridge.parseVirtualModelUrl(modelUrl)?.slot || modelId;
       try {
         await this.stage.loadModel(modelUrl, this.director);
-        if (mySeq !== this.modelLoadSeq) return;
+        if (mySeq !== this.modelLoadSeq) {
+          this.assetBridge.pruneSlot(nextSlot);
+          return;
+        }
         this.currentModelUrl = modelUrl;
         this.currentModelId = modelId;
         this.downloadTriggeredFor = "";
+        this.assetBridge.pruneExceptSlot(nextSlot);
         this.hideOverlay();
         this.stage.syncTickers(this.isActive, this.settings.maxFps);
         this.stage.resizeToViewport();
-        if (this.lastState) {
-          this.enterStateBehavior(this.lastState);
-        } else {
+        const targetState = this.currentStatePayload?.state || this.lastState || "idle";
+        this.lastState = targetState;
+        if (targetState === "idle") {
           this.showBubble("看板娘就绪啦~ 点我可以互动哦", 3200);
+        } else {
+          this.enterStateBehavior(targetState);
         }
       } catch (err) {
+        this.assetBridge.pruneSlot(nextSlot);
         if (mySeq !== this.modelLoadSeq) return;
         const msg = String(err?.message || err);
         this.bridge.log("warn", `sidebar model load failed (${modelUrl}): ${msg}`);

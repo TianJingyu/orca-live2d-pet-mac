@@ -942,7 +942,10 @@ class Live2DPetController {
       ) {
         this.startShell()
       }
-      const resolved = this.bootstrap.resolveSidebarModelSource(this.settings)
+      const resolved = this.bootstrap.resolveSidebarModelSource({
+        modelPreset: targetPreset,
+        customModelPath: this.settings.customModelPath
+      })
       return {
         ok: true,
         modelId: targetPreset,

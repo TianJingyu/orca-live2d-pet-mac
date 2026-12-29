@@ -11,7 +11,7 @@ import { extname, join, sep } from 'node:path'
 import type { ModelAssetChunkResult, PetSettings } from './types'
 import { assertSafeRelativePath } from './zip-safe'
 
-export const MAX_ASSET_CHUNK_BYTES = 512 * 1024 // 512 KiB raw -> ~683 KiB base64 (safely < 1 MiB RPC limit)
+export const MAX_ASSET_CHUNK_BYTES = 640 * 1024 // 640 KiB raw -> ~853 KiB base64 (safely < 1 MiB RPC limit)
 
 const ALLOWED_ASSET_EXTENSIONS: ReadonlySet<string> = new Set([
   '.json',

@@ -2,8 +2,9 @@
   const ns = (window.Live2DPet = window.Live2DPet || {});
 
   const VIRTUAL_ORIGIN = "https://pet-model.orca.local";
-  const DEFAULT_CHUNK_BYTES = 512 * 1024;
-  const PARALLEL_CHUNKS = 3;
+  const DEFAULT_CHUNK_BYTES = 640 * 1024;
+  const PARALLEL_CHUNKS = 1;
+  const MAX_CHUNK_RETRIES = 6;
 
   function parseVirtualModelUrl(input) {
     let raw = "";
@@ -85,7 +86,7 @@
       this.chunkBytes = Math.min(options.chunkBytes || DEFAULT_CHUNK_BYTES, DEFAULT_CHUNK_BYTES);
       this.cache = new Map();
       this.inflight = new Map();
-      this.objectUrls = new Set();
+      this.objectUrls = new Map();
       this.textureCache = new Map();
       this.installed = false;
       this.onLog = typeof options.onLog === "function" ? options.onLog : () => {};
@@ -112,17 +113,80 @@
         } catch {}
       }
       this.textureCache.clear();
-      for (const url of this.objectUrls) {
-        try {
-          URL.revokeObjectURL(url);
-        } catch {}
+      for (const urls of this.objectUrls.values()) {
+        for (const url of urls) {
+          try {
+            URL.revokeObjectURL(url);
+          } catch {}
+        }
       }
       this.objectUrls.clear();
     }
 
-    trackObjectUrl(blob) {
+    /**
+     * Releases cached bytes, Pixi textures, and blob URLs for every slot except `keepSlot`.
+     * Call AFTER `stage.loadModel()` finishes swapping in the new model so the outgoing model's
+     * WebGL textures are never destroyed while still being drawn.
+     */
+    pruneExceptSlot(keepSlot) {
+      const prefix = `${keepSlot}::`;
+      for (const key of [...this.cache.keys()]) {
+        if (!key.startsWith(prefix)) this.cache.delete(key);
+      }
+      for (const key of [...this.textureCache.keys()]) {
+        if (!key.startsWith(prefix)) {
+          const tex = this.textureCache.get(key);
+          this.textureCache.delete(key);
+          try {
+            tex?.destroy(true);
+          } catch {}
+        }
+      }
+      for (const [slot, urls] of [...this.objectUrls.entries()]) {
+        if (slot !== keepSlot) {
+          for (const url of urls) {
+            try {
+              URL.revokeObjectURL(url);
+            } catch {}
+          }
+          this.objectUrls.delete(slot);
+        }
+      }
+    }
+
+    pruneSlot(targetSlot) {
+      const prefix = `${targetSlot}::`;
+      for (const key of [...this.cache.keys()]) {
+        if (key.startsWith(prefix)) this.cache.delete(key);
+      }
+      for (const key of [...this.textureCache.keys()]) {
+        if (key.startsWith(prefix)) {
+          const tex = this.textureCache.get(key);
+          this.textureCache.delete(key);
+          try {
+            tex?.destroy(true);
+          } catch {}
+        }
+      }
+      const urls = this.objectUrls.get(targetSlot);
+      if (urls) {
+        for (const url of urls) {
+          try {
+            URL.revokeObjectURL(url);
+          } catch {}
+        }
+        this.objectUrls.delete(targetSlot);
+      }
+    }
+
+    trackObjectUrl(blob, slot = "__global__") {
       const url = URL.createObjectURL(blob);
-      this.objectUrls.add(url);
+      let bucket = this.objectUrls.get(slot);
+      if (!bucket) {
+        bucket = new Set();
+        this.objectUrls.set(slot, bucket);
+      }
+      bucket.add(url);
       return url;
     }
 
@@ -136,8 +200,9 @@
 
       const promise = this._loadChunkedAsset(slot, path)
         .then((asset) => {
-          this.cache.set(cacheKey, asset);
-          return asset;
+          const tagged = { ...asset, slot };
+          this.cache.set(cacheKey, tagged);
+          return tagged;
         })
         .finally(() => {
           this.inflight.delete(cacheKey);
@@ -146,13 +211,36 @@
       return promise;
     }
 
+    async _requestChunkWithRetry(slot, path, offset) {
+      for (let attempt = 0; attempt <= MAX_CHUNK_RETRIES; attempt++) {
+        try {
+          return await this.requestFn("model.readAsset", {
+            slot,
+            path,
+            offset,
+            length: this.chunkBytes,
+          });
+        } catch (err) {
+          const msg = String(err?.message || err || "");
+          const isRateLimited =
+            err?.code === "rate_limited" ||
+            err?.retryable === true ||
+            /rate_limited|请求过多|too many requests/i.test(msg);
+          if (!isRateLimited || attempt === MAX_CHUNK_RETRIES) {
+            throw err;
+          }
+          const delayMs =
+            typeof err?.retryAfterMs === "number" && err.retryAfterMs > 0
+              ? Math.min(2500, err.retryAfterMs)
+              : Math.min(1800, 220 * (attempt + 1));
+          await new Promise((r) => setTimeout(r, delayMs));
+        }
+      }
+      throw new Error(`Exceeded retry budget reading ${slot}/${path} @ ${offset}`);
+    }
+
     async _loadChunkedAsset(slot, path) {
-      const first = await this.requestFn("model.readAsset", {
-        slot,
-        path,
-        offset: 0,
-        length: this.chunkBytes,
-      });
+      const first = await this._requestChunkWithRetry(slot, path, 0);
       if (!first || typeof first.totalSize !== "number") {
         throw new Error(`Invalid model.readAsset response for ${slot}/${path}`);
       }
@@ -175,14 +263,7 @@
       for (let i = 0; i < offsets.length; i += PARALLEL_CHUNKS) {
         const batch = offsets.slice(i, i + PARALLEL_CHUNKS);
         const results = await Promise.all(
-          batch.map((offset) =>
-            this.requestFn("model.readAsset", {
-              slot,
-              path,
-              offset,
-              length: this.chunkBytes,
-            })
-          )
+          batch.map((offset) => this._requestChunkWithRetry(slot, path, offset))
         );
         for (let j = 0; j < results.length; j++) {
           const chunkRes = results[j];
@@ -196,7 +277,7 @@
 
     loadImageFromAsset(asset) {
       const blob = new Blob([asset.bytes], { type: asset.mimeType });
-      const blobUrl = this.trackObjectUrl(blob);
+      const blobUrl = this.trackObjectUrl(blob, asset.slot || "__global__");
       return new Promise((resolve, reject) => {
         const img = new Image();
         img.crossOrigin = "anonymous";
@@ -425,7 +506,10 @@
           bridge
             .fetchAsset(parsed.slot, parsed.path)
             .then((asset) => {
-              const url = bridge.trackObjectUrl(new Blob([asset.bytes], { type: asset.mimeType }));
+              const url = bridge.trackObjectUrl(
+                new Blob([asset.bytes], { type: asset.mimeType }),
+                parsed.slot
+              );
               origSet.call(img, url);
             })
             .catch((err) => {

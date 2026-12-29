@@ -171,7 +171,7 @@ const DOWNLOADABLE_MODEL_PACKS: Readonly<Record<string, DownloadableModelPack>> 
     zipUrl: `https://github.com/${UPSTREAM_MODELS_REPO}/releases/download/model-ds-h-v3-20261018/ds-h-v3-runtime.zip`,
     sha256: '866fb58848f2b01e80bc6d676f7b79b0a3e93f6576e90c3267dbd6b4f57c5420',
     supportsSinging: true,
-    sizeHint: '~10 MB'
+    sizeHint: '~34.1 MB'
   },
   'gemini-little': {
     id: 'gemini-little',
@@ -182,7 +182,7 @@ const DOWNLOADABLE_MODEL_PACKS: Readonly<Record<string, DownloadableModelPack>> 
     zipUrl: `https://github.com/${UPSTREAM_MODELS_REPO}/releases/download/model-gemini-little-20261130/gemini-little-runtime.zip`,
     sha256: '2e5b02424eb09cc779fcaf20dbbae50b9d01b799515292893613e262f76bcd97',
     supportsSinging: false,
-    sizeHint: '~24.9 MB'
+    sizeHint: '~9.7 MB'
   },
   'claude-little': {
     id: 'claude-little',
@@ -193,7 +193,7 @@ const DOWNLOADABLE_MODEL_PACKS: Readonly<Record<string, DownloadableModelPack>> 
     zipUrl: `https://github.com/${UPSTREAM_MODELS_REPO}/releases/download/model-claude-little-20261130/claude-little-runtime.zip`,
     sha256: 'c050cd1ff93e28c396da6f489488dfc2a3813b254c8ce528c343874f0a381f4e',
     supportsSinging: false,
-    sizeHint: '~11.8 MB'
+    sizeHint: '~6.9 MB'
   },
   'gpt-little': {
     id: 'gpt-little',
@@ -204,7 +204,7 @@ const DOWNLOADABLE_MODEL_PACKS: Readonly<Record<string, DownloadableModelPack>> 
     zipUrl: `https://github.com/${UPSTREAM_MODELS_REPO}/releases/download/model-gpt-little-20261130/gpt-little-runtime.zip`,
     sha256: '5c3c7650c020ca09010a5ba0a1fd1fcc35c8e1e097e440a3067f9ea10f739a04',
     supportsSinging: false,
-    sizeHint: '~30.9 MB'
+    sizeHint: '~15.3 MB'
   }
 }
 
@@ -413,6 +413,17 @@ export class RuntimeBootstrapManager {
       mkdirSync(this.binDir, { recursive: true })
       mkdirSync(this.modelsDir, { recursive: true })
       mkdirSync(this.runtimeDir, { recursive: true })
+
+      // Remove any stale staging directories left behind by an interrupted download/restart.
+      try {
+        for (const name of readdirSync(this.dataRoot)) {
+          if (name.startsWith('staging-')) {
+            rmSync(join(this.dataRoot, name), { recursive: true, force: true })
+          }
+        }
+      } catch {
+        // Non-fatal cleanup.
+      }
 
       const legacyRuntime = join(this.pluginRoot, 'runtime')
       for (const name of ['pet-ui.json', 'pet-pin.json']) {
