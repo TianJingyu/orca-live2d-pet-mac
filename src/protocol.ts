@@ -1,5 +1,8 @@
 import type {
+  DemoStateCommand,
+  DisplayMode,
   DownloadStatusSnapshot,
+  MacosOverlayStatusSnapshot,
   ModelAssetChunkResult,
   ModelPresetId,
   PanelPrefs,
@@ -31,12 +34,42 @@ declare module 'orca' {
       output: PanelPrefs
     }
     'pet.selectTarget': {
-      input: { mode: TargetMode; sessionId?: string }
+      input: { mode: TargetMode; sessionId?: string; botName?: string }
       output: SidebarStatePayload
     }
     'pet.refreshSessions': {
       input: Record<string, never> | undefined
       output: SidebarStatePayload
+    }
+    'pet.setDisplayMode': {
+      input: { displayMode: DisplayMode }
+      output: SidebarStatePayload
+    }
+    'pet.resetPosition': {
+      input: Record<string, never> | undefined
+      output: { ok: boolean }
+    }
+    'pet.triggerDemo': {
+      input: { state: DemoStateCommand; text?: string; botName?: string }
+      output: { ok: boolean }
+    }
+    'pet.getOverlayHealth': {
+      input: Record<string, never> | undefined
+      output: MacosOverlayStatusSnapshot & {
+        frame?: { x: number; y: number; w: number; h: number } | null
+        zoomPct?: number
+      }
+    }
+    'pet.probeOverlayHit': {
+      input: { lx: number; ly: number }
+      output: {
+        ok: boolean
+        hit: boolean
+        alpha: number
+        ignoresMouseEvents: boolean
+        windowId: number | null
+        error?: string
+      }
     }
     'model.readAsset': {
       input: { slot: string; path: string; offset?: number; length?: number }

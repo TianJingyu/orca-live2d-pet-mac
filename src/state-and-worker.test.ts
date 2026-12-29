@@ -12,11 +12,14 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = resolve(HERE, '..')
 
 describe('displayMode and state mapping', () => {
-  test('forces sidebar on macOS and Linux; allows overlay only on win32 when explicit', () => {
+  test('supports macOS 3-mode switching, keeps sidebar on Linux, and allows overlay only on win32', () => {
     assert.equal(resolveEffectiveDisplayMode('auto', 'darwin'), 'sidebar')
     assert.equal(resolveEffectiveDisplayMode('overlay', 'darwin'), 'sidebar')
     assert.equal(resolveEffectiveDisplayMode('sidebar', 'darwin'), 'sidebar')
+    assert.equal(resolveEffectiveDisplayMode('desktop-all', 'darwin'), 'desktop-all')
+    assert.equal(resolveEffectiveDisplayMode('desktop-orca', 'darwin'), 'desktop-orca')
     assert.equal(resolveEffectiveDisplayMode('auto', 'linux'), 'sidebar')
+    assert.equal(resolveEffectiveDisplayMode('desktop-all', 'linux'), 'sidebar')
     assert.equal(resolveEffectiveDisplayMode('overlay', 'linux'), 'sidebar')
     assert.equal(resolveEffectiveDisplayMode('auto', 'win32'), 'sidebar')
     assert.equal(resolveEffectiveDisplayMode('sidebar', 'win32'), 'sidebar')
@@ -327,7 +330,12 @@ describe('trusted-worker lifecycle and RPC contract', () => {
         /unsafe|traversal|unauthorized|unavailable/i
       )
 
-      const sidebarMsg = await worker.command('toggle-pet')
+      const resetRes = await worker.request('pet.resetPosition', {})
+      assert.equal(resetRes.ok, true)
+      const healthRes = await worker.request('pet.getOverlayHealth', {})
+      assert.equal(healthRes.running, false)
+
+      const sidebarMsg = await worker.command('mode-sidebar')
       assert.equal(typeof sidebarMsg, 'string')
       assert.deepEqual(worker.refusals, [])
     } finally {

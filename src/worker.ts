@@ -11,17 +11,24 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
 import { RuntimeBootstrapManager } from './bootstrap-manager'
+import { BotMonitor } from './bot-monitor'
+import { MacosOverlayManager } from './macos-overlay'
 import { readModelAssetChunk } from './model-asset-server'
 import './protocol'
 import { SessionRegistry, WorkspaceBucket } from './session-registry'
 import { ShellProcessManager } from './shell-manager'
 import {
   resolveEffectiveDisplayMode,
+  STATE_PRIORITY,
   StateMapper,
   UNASSIGNED_WS,
+  type BotBubbleMessage,
   type ClickMode,
+  type DisplayMode,
   type DownloadStatusSnapshot,
   type EffectiveDisplayMode,
+  type MacosDisplayMode,
+  type MacosOverlayPrefs,
   type ModelPresetId,
   type PanelPrefs,
   type PetSettings,
@@ -38,6 +45,7 @@ const PLUGIN_ROOT = resolve(HERE, '..')
 const WEB_DIR = join(PLUGIN_ROOT, 'web')
 const STORAGE_KEY_PANEL_PREFS = 'panelPrefs'
 const STORAGE_KEY_TARGET = 'targetPin'
+const STORAGE_KEY_MACOS_OVERLAY = 'macosOverlayPrefs'
 
 function readManifestVersion(): string {
   try {
@@ -47,7 +55,7 @@ function readManifestVersion(): string {
       return parsed.version.trim()
     }
   } catch {}
-  return '0.2.0'
+  return '0.3.0'
 }
 
 class AtomicJsonFile {
@@ -85,6 +93,8 @@ class Live2DPetController {
   private readonly buckets = new Map<string, WorkspaceBucket>()
   private readonly bootstrap: RuntimeBootstrapManager
   private readonly shell: ShellProcessManager
+  private readonly macosOverlay: MacosOverlayManager
+  private readonly botMonitor: BotMonitor
   private readonly disposables: Disposable[] = []
 
   private activeWorkspaceId: string | null = null
@@ -109,14 +119,21 @@ class Live2DPetController {
 
   private targetMode: TargetMode = 'workspace'
   private pinnedSessionId = ''
+  private pinnedBotName = ''
   private lastRefreshNonce = 0
   private lastPinRaw = ''
   private pinWatcher: FSWatcher | null = null
   private pinPollTimer: ReturnType<typeof setInterval> | null = null
+  private botPollTimer: ReturnType<typeof setInterval> | null = null
+  private botRefreshDebounce: ReturnType<typeof setTimeout> | null = null
+  private workspacePermissionIds = new Set<string>()
+  private lastBotSnapshotSig = ''
 
   private settings: PetSettings = StateMapper.normalizeSettings(null)
   private panelPrefs: PanelPrefs = StateMapper.normalizePanelPrefs(null)
+  private macosPrefs: MacosOverlayPrefs = StateMapper.normalizeMacosOverlayPrefs(null)
   private settingsWriteDepth = 0
+  private macosLaunchTask: Promise<void> | null = null
 
   constructor(orca: OrcaWorkerApi) {
     this.orca = orca
@@ -124,6 +141,20 @@ class Live2DPetController {
       this.orca.log(msg)
     )
     this.shell = new ShellProcessManager(this.bootstrap, (msg) => this.orca.log(msg))
+    this.macosOverlay = new MacosOverlayManager(this.bootstrap, (msg) => this.orca.log(msg))
+    this.botMonitor = new BotMonitor({ logger: (msg) => this.orca.log(msg) })
+  }
+
+  private isMacosDesktopMode(mode: EffectiveDisplayMode): mode is MacosDisplayMode {
+    return mode === 'desktop-all' || mode === 'desktop-orca'
+  }
+
+  private persistMacosPrefs(): void {
+    if (this.canUseCapability('storage:own')) {
+      void this.orca.storage
+        .set(STORAGE_KEY_MACOS_OVERLAY, { ...this.macosPrefs })
+        .catch(() => {})
+    }
   }
 
   private getEffectiveDisplayMode(): EffectiveDisplayMode {
@@ -148,15 +179,16 @@ class Live2DPetController {
     return this.buckets.get(wsId)?.computeAggregateState() ?? 'idle'
   }
 
-  private savePinConfig(mode: TargetMode, sessionId: string): void {
+  private savePinConfig(mode: TargetMode, sessionId: string, botName = ''): void {
     AtomicJsonFile.write(this.bootstrap.pinFile, {
       mode,
       session_id: sessionId,
+      bot_name: botName,
       refresh_nonce: this.lastRefreshNonce
     })
     if (this.canUseCapability('storage:own')) {
       void this.orca.storage
-        .set(STORAGE_KEY_TARGET, { mode, sessionId })
+        .set(STORAGE_KEY_TARGET, { mode, sessionId, botName })
         .catch(() => {})
     }
   }
@@ -176,33 +208,128 @@ class Live2DPetController {
     wsName: string
     targetKey: string
     displayLabel: string
+    needsConfirmation: boolean
+    confirmationPrompt: string
+    botMessage: BotBubbleMessage | null
   } {
     const wsId = this.activeWorkspaceId
+    if (this.targetMode === 'bot' && this.pinnedBotName) {
+      const bot = this.botMonitor.findByName(this.pinnedBotName)
+      const botWsId = bot?.workspaceId || null
+      const liveWsState = botWsId ? this.computeWorkspaceState(botWsId) : 'idle'
+      const botCliState = bot?.state ?? 'idle'
+      const mergedState =
+        STATE_PRIORITY[liveWsState] >= STATE_PRIORITY[botCliState] && liveWsState !== 'idle'
+          ? liveWsState
+          : botCliState
+      const needsConfirmation =
+        mergedState === 'waiting' ||
+        Boolean(bot?.needsConfirmation) ||
+        Boolean(botWsId && this.workspacePermissionIds.has(botWsId))
+      const finalState: PetState = needsConfirmation ? 'waiting' : mergedState
+      const confirmationPrompt = needsConfirmation
+        ? bot?.confirmationPrompt ||
+          `「${this.pinnedBotName}」正在等待你的确认，点击气泡前往 Orca 处理 →`
+        : ''
+      const botMessage: BotBubbleMessage | null = bot
+        ? BotMonitor.buildBubbleMessage({
+            ...bot,
+            state: finalState,
+            needsConfirmation,
+            confirmationPrompt
+          })
+        : needsConfirmation
+          ? {
+              id: `confirm:${this.pinnedBotName}:${Date.now()}`,
+              kind: 'confirm',
+              botName: this.pinnedBotName,
+              text: confirmationPrompt,
+              fullText: confirmationPrompt,
+              timestamp: Date.now(),
+              workspaceId: botWsId ?? '',
+              sessionId: '',
+              requiresAttention: true
+            }
+          : null
+      const displayLabel = `🤖 ${this.pinnedBotName}`
+      return {
+        state: finalState,
+        agent: this.pinnedBotName,
+        wsId: botWsId,
+        wsName: this.pinnedBotName,
+        targetKey: `bot:${this.pinnedBotName}`,
+        displayLabel,
+        needsConfirmation,
+        confirmationPrompt,
+        botMessage
+      }
+    }
+
     if (this.targetMode === 'session' && this.pinnedSessionId) {
       const rec = this.sessions.get(this.pinnedSessionId)
       if (rec) {
         const shortTitle = (rec.title || rec.id.slice(0, 8)).slice(0, 18)
         const prefix = rec.agent ? `${rec.agent}: ` : ''
         const displayLabel = `${prefix}${shortTitle}`
+        const needsConfirmation = rec.state === 'waiting'
+        const confirmationPrompt = needsConfirmation
+          ? `「${displayLabel}」正在等待你的确认，点击气泡前往 Orca 处理 →`
+          : ''
         return {
           state: rec.state,
           agent: displayLabel,
           wsId: rec.workspaceId,
           wsName: rec.workspaceName || this.activeWorkspaceName,
           targetKey: `session:${rec.id}`,
-          displayLabel
+          displayLabel,
+          needsConfirmation,
+          confirmationPrompt,
+          botMessage: needsConfirmation
+            ? {
+                id: `confirm:session:${rec.id}:${rec.updatedAt}`,
+                kind: 'confirm',
+                botName: displayLabel,
+                text: confirmationPrompt,
+                fullText: confirmationPrompt,
+                timestamp: rec.updatedAt || Date.now(),
+                workspaceId: rec.workspaceId,
+                sessionId: rec.id,
+                requiresAttention: true
+              }
+            : null
         }
       }
     }
     const state = this.computeWorkspaceState(wsId)
     const label = this.activeWorkspaceName || ''
+    const needsConfirmation = state === 'waiting'
+    const matchedBot = wsId ? this.botMonitor.findByWorkspaceId(wsId) : undefined
+    const confirmName = matchedBot?.name || label || '当前工作区'
+    const confirmationPrompt = needsConfirmation
+      ? `「${confirmName}」正在等待你的确认，点击气泡前往 Orca 处理 →`
+      : ''
     return {
       state,
       agent: label,
       wsId,
       wsName: label,
       targetKey: `workspace:${wsId ?? ''}`,
-      displayLabel: label
+      displayLabel: label,
+      needsConfirmation,
+      confirmationPrompt,
+      botMessage: needsConfirmation
+        ? {
+            id: `confirm:ws:${wsId ?? ''}:${Math.floor(Date.now() / 5000)}`,
+            kind: 'confirm',
+            botName: confirmName,
+            text: confirmationPrompt,
+            fullText: confirmationPrompt,
+            timestamp: Date.now(),
+            workspaceId: wsId ?? '',
+            sessionId: matchedBot?.sessionId ?? '',
+            requiresAttention: true
+          }
+        : null
     }
   }
 
@@ -216,6 +343,7 @@ class Live2DPetController {
       workspace_name: target.wsName,
       target_mode: this.targetMode,
       pinned_session_id: this.pinnedSessionId,
+      pinned_bot_name: this.pinnedBotName,
       target_key: target.targetKey,
       display_label: target.displayLabel,
       model_id: modelSource.modelId,
@@ -226,12 +354,45 @@ class Live2DPetController {
       platform: process.platform,
       data_root: this.bootstrap.dataRoot,
       sessions: this.sessions.buildOrderedList(this.activeWorkspaceId, this.activeWorkspaceName),
+      bots: this.botMonitor.getBots(),
+      needs_confirmation: target.needsConfirmation,
+      confirmation_prompt: target.confirmationPrompt,
+      bot_message: target.botMessage,
       settings: this.settings,
       panel_prefs: this.panelPrefs,
       catalog: this.bootstrap.listModelCatalog(),
       download: { ...this.downloadState },
+      overlay_status: this.macosOverlay.getCachedStatus(),
       updatedAt: Date.now()
     }
+  }
+
+  private pushStateToMacosOverlay(): void {
+    if (!this.macosOverlay.isRunning()) return
+    const target = this.resolveTargetDisplay()
+    const resolved = this.bootstrap.resolveMacosOverlayModelSource(this.settings)
+    this.macosOverlay.pushState({
+      state: target.state,
+      agent: target.agent,
+      displayLabel: target.displayLabel,
+      targetMode: this.targetMode,
+      pinnedBotName: this.pinnedBotName,
+      bots: this.botMonitor.getBots().map((b) => ({
+        name: b.name,
+        state: b.state,
+        needsConfirmation: b.needsConfirmation,
+        workspaceId: b.workspaceId,
+        sessionId: b.sessionId
+      })),
+      needsConfirmation: target.needsConfirmation,
+      confirmationPrompt: target.confirmationPrompt,
+      botMessage: target.botMessage,
+      modelId: resolved.modelId,
+      modelUrl: resolved.modelUrl,
+      customModelDir: resolved.customModelDir,
+      settings: this.settings,
+      catalog: this.bootstrap.listModelCatalog()
+    })
   }
 
   private postToPanels(event: 'pet.state' | 'pet.downloadProgress', payload: SidebarStatePayload | DownloadStatusSnapshot): void {
@@ -303,6 +464,42 @@ class Live2DPetController {
       }
 
       const mode = this.getEffectiveDisplayMode()
+      if (this.isMacosDesktopMode(mode)) {
+        const resolved = this.bootstrap.resolveMacosOverlayModelSource(this.settings)
+        const short = this.modelShortName(resolved.modelId)
+        const modeTag = mode === 'desktop-all' ? '全桌面' : '仅Orca'
+        const statusInfo = this.macosOverlay.getCachedStatus()
+        const statusText = statusInfo.building
+          ? `Live2D · 编译悬浮壳…`
+          : resolved.needsDownload
+            ? `Live2D · ${modeTag} · ${short} (待下载)`
+            : `Live2D · ${modeTag} · ${short}`
+        const tooltip = statusInfo.error
+          ? `macOS 桌面悬浮壳异常：${statusInfo.error}（点击切换模式或重试）`
+          : `macOS 透明悬浮 (${modeTag}) · 模型：${short} · 状态：${this.lastPublishedState}（点击切换模式：全桌面 / 仅Orca / 侧栏）`
+        await this.orca.host.call('statusBar.update', {
+          id: 'pet-toggle',
+          icon: statusInfo.building ? 'hammer' : resolved.needsDownload ? 'download' : 'bot',
+          text: truncateText(statusText, 64),
+          tooltip: truncateText(tooltip, 256),
+          tone: statusInfo.error
+            ? 'danger'
+            : resolved.needsDownload
+              ? 'warning'
+              : this.lastPublishedState === 'waiting'
+                ? 'warning'
+                : this.lastPublishedState === 'error'
+                  ? 'danger'
+                  : this.lastPublishedState === 'thinking'
+                    ? 'accent'
+                    : this.lastPublishedState === 'done'
+                      ? 'success'
+                      : 'neutral',
+          visible: true
+        })
+        return
+      }
+
       if (mode === 'sidebar') {
         const sidebarModel = this.bootstrap.resolveSidebarModelSource(this.settings)
         const short = this.modelShortName(sidebarModel.modelId)
@@ -312,10 +509,10 @@ class Live2DPetController {
             : this.activeWorkspaceName || '未聚焦工作区'
         const statusText = sidebarModel.needsDownload
           ? `Live2D · ${short} (待下载)`
-          : `Live2D · ${short} · ${this.lastPublishedState}`
+          : `Live2D · 侧栏 · ${short}`
         const tooltip = sidebarModel.needsDownload
-          ? `模型「${short}」尚未缓存到本地；点击打开右侧栏即可自动下载并离线渲染`
-          : `右侧栏看板娘 · 模型：${short} · 跟随：${scope} · 状态：${this.lastPublishedState}（点击打开/收起右侧栏）`
+          ? `模型「${short}」尚未缓存到本地；点击右侧栏即可自动下载并离线渲染`
+          : `右侧栏看板娘 · 模型：${short} · 跟随：${scope} · 状态：${this.lastPublishedState}（点击底部状态栏可一键切换桌面悬浮模式）`
         await this.orca.host.call('statusBar.update', {
           id: 'pet-toggle',
           icon: sidebarModel.needsDownload ? 'download' : 'bot',
@@ -439,6 +636,7 @@ class Live2DPetController {
     )
     const payload = this.buildSidebarStatePayload()
     this.postToPanels('pet.state', payload)
+    this.pushStateToMacosOverlay()
     void this.updateStatusBar()
     return payload
   }
@@ -616,12 +814,62 @@ class Live2DPetController {
       bucket.deletePane(paneId)
     }
 
+    const botChanged =
+      this.targetMode === 'bot' &&
+      Boolean(this.pinnedBotName) &&
+      (this.botMonitor.findByName(this.pinnedBotName)?.workspaceId === wsId || !this.botMonitor.findByName(this.pinnedBotName)?.workspaceId)
     if (
       this.targetMode === 'session' ||
+      botChanged ||
       wsId === this.activeWorkspaceId ||
       (this.activeWorkspaceId === null && wsId === UNASSIGNED_WS)
     ) {
       this.publishCurrentState()
+      if (mapped === 'done' || mapped === 'waiting') {
+        this.scheduleBotRefreshSoon()
+      }
+    }
+  }
+
+  private scheduleBotRefreshSoon(): void {
+    if (this.botRefreshDebounce) clearTimeout(this.botRefreshDebounce)
+    this.botRefreshDebounce = setTimeout(() => {
+      this.botRefreshDebounce = null
+      void this.refreshBotsAndPublishIfChanged()
+    }, 350)
+    if (typeof this.botRefreshDebounce.unref === 'function') {
+      this.botRefreshDebounce.unref()
+    }
+  }
+
+  private async refreshBotsAndPublishIfChanged(forcePublish = false): Promise<void> {
+    const bots = await this.botMonitor.refresh(this.workspacePermissionIds)
+    const sig = bots
+      .map(
+        (b) =>
+          `${b.name}:${b.state}:${b.needsConfirmation ? 1 : 0}:${b.lastReplyAt}:${b.lastReply.slice(0, 24)}`
+      )
+      .join('|')
+    if (forcePublish || sig !== this.lastBotSnapshotSig) {
+      this.lastBotSnapshotSig = sig
+      this.publishCurrentState()
+    }
+  }
+
+  private ensureBotPolling(): void {
+    const shouldPoll =
+      this.targetMode === 'bot' ||
+      (this.isMacosDesktopMode(this.getEffectiveDisplayMode()) && this.macosOverlay.isRunning())
+    if (shouldPoll && !this.botPollTimer) {
+      this.botPollTimer = setInterval(() => {
+        void this.refreshBotsAndPublishIfChanged()
+      }, 2500)
+      if (typeof this.botPollTimer.unref === 'function') {
+        this.botPollTimer.unref()
+      }
+    } else if (!shouldPoll && this.botPollTimer) {
+      clearInterval(this.botPollTimer)
+      this.botPollTimer = null
     }
   }
 
@@ -664,14 +912,18 @@ class Live2DPetController {
   private async seedWorkspaceMetadata(): Promise<void> {
     try {
       const wsList = await this.orca.host.call('workspace.list', { includeStatus: true })
+      const permIds = new Set<string>()
       for (const w of wsList.workspaces) {
         this.workspaces.registerListRow(w)
         if (!w.status) continue
         const bucket = this.getBucket(w.id)
         if (w.status.state === 'done' && w.status.unread) bucket.unreadDone = true
-        else if (w.status.state === 'permission') bucket.setPane('__ws_status__', 'waiting')
-        else if (w.status.state === 'working') bucket.setPane('__ws_status__', 'thinking')
+        else if (w.status.state === 'permission') {
+          bucket.setPane('__ws_status__', 'waiting')
+          permIds.add(w.id)
+        } else if (w.status.state === 'working') bucket.setPane('__ws_status__', 'thinking')
       }
+      this.workspacePermissionIds = permIds
       this.reconcileCanonicalWorkspaces()
     } catch {
       // Non-fatal.
@@ -810,9 +1062,142 @@ class Live2DPetController {
     )
   }
 
+  private ensureAndStartMacosOverlay(mode: MacosDisplayMode, forceRebuild = false): Promise<void> {
+    if (process.platform !== 'darwin') return Promise.resolve()
+    if (this.macosLaunchTask) return this.macosLaunchTask
+
+    const task = (async () => {
+      try {
+        const resolved = this.bootstrap.resolveMacosOverlayModelSource(this.settings)
+        if (resolved.needsDownload && !this.bootstrap.isBusy()) {
+          void this.runSelectedModelInstall().catch(() => {})
+        }
+
+        const binPath = await this.macosOverlay.ensureBinary(this.settings.downloadMirror, {
+          forceRebuild,
+          onStatus: () => {
+            this.postToPanels('pet.state', this.buildSidebarStatePayload())
+            void this.updateStatusBar()
+          }
+        })
+
+        // Re-check mode in case user switched back to sidebar while compiling.
+        const currentMode = this.getEffectiveDisplayMode()
+        if (!this.isMacosDesktopMode(currentMode)) {
+          return
+        }
+
+        const refreshedModel = this.bootstrap.resolveMacosOverlayModelSource(this.settings)
+        if (forceRebuild && this.macosOverlay.isRunning()) {
+          this.macosOverlay.stop()
+        }
+
+        this.macosOverlay.start(
+          {
+            binPath,
+            webDir: WEB_DIR,
+            modelsDir: this.bootstrap.resolveModelsDir(),
+            customModelDir: refreshedModel.customModelDir,
+            mode: currentMode,
+            zoomPct: this.macosPrefs.zoomPct,
+            posX: this.macosPrefs.posX,
+            posY: this.macosPrefs.posY,
+            orcaBundleId: 'com.stablyai.orca'
+          },
+          {
+            onPosition: (pos) => {
+              this.macosPrefs = { ...this.macosPrefs, posX: pos.x, posY: pos.y }
+              this.persistMacosPrefs()
+            },
+            onResetPositionAck: (pos) => {
+              this.macosPrefs = { ...this.macosPrefs, posX: pos.x, posY: pos.y }
+              this.persistMacosPrefs()
+            },
+            onZoom: (zoomPct) => {
+              this.macosPrefs = StateMapper.normalizeMacosOverlayPrefs({
+                ...this.macosPrefs,
+                zoomPct
+              })
+              this.persistMacosPrefs()
+            },
+            onSwitchMode: (nextMode) => {
+              if (
+                nextMode === 'sidebar' ||
+                nextMode === 'desktop-all' ||
+                nextMode === 'desktop-orca'
+              ) {
+                void this.persistSettingsPatch({ displayMode: nextMode })
+              }
+            },
+            onSelectModel: (modelId) => {
+              void this.persistSettingsPatch({ modelPreset: modelId as ModelPresetId }).then(() => {
+                const src = this.bootstrap.resolveMacosOverlayModelSource(this.settings)
+                if (src.needsDownload) {
+                  void this.runSelectedModelInstall().catch(() => {})
+                }
+              })
+            },
+            onSelectPersona: (persona) => {
+              void this.persistSettingsPatch({ persona })
+            },
+            onSelectTarget: (target) => {
+              const mode: TargetMode =
+                target.mode === 'bot' && target.botName
+                  ? 'bot'
+                  : target.mode === 'session' && target.sessionId
+                    ? 'session'
+                    : 'workspace'
+              this.targetMode = mode
+              this.pinnedBotName = mode === 'bot' ? String(target.botName) : ''
+              this.pinnedSessionId = mode === 'session' ? String(target.sessionId) : ''
+              this.savePinConfig(mode, this.pinnedSessionId, this.pinnedBotName)
+              this.ensureBotPolling()
+              void this.refreshBotsAndPublishIfChanged(true)
+            },
+            onOpenTarget: (target) => {
+              this.orca.log(
+                `openTarget activated from overlay: bot=${target.botName ?? ''} ws=${target.workspaceId ?? ''}`
+              )
+            },
+            onStatusChange: () => {
+              this.postToPanels('pet.state', this.buildSidebarStatePayload())
+              void this.updateStatusBar()
+            },
+            onUnexpectedExit: () => {
+              this.postToPanels('pet.state', this.buildSidebarStatePayload())
+              void this.updateStatusBar()
+            }
+          }
+        )
+        this.pushStateToMacosOverlay()
+        this.ensureBotPolling()
+        void this.refreshBotsAndPublishIfChanged()
+        this.postToPanels('pet.state', this.buildSidebarStatePayload())
+        void this.updateStatusBar()
+      } catch (err) {
+        this.orca.log(`macOS overlay launch failed: ${String(err)}`)
+        this.postToPanels('pet.state', this.buildSidebarStatePayload())
+        void this.updateStatusBar()
+      }
+    })().finally(() => {
+      this.macosLaunchTask = null
+    })
+    this.macosLaunchTask = task
+    return task
+  }
+
   private async runShellBootstrap(): Promise<string> {
+    if (process.platform === 'darwin') {
+      await this.macosOverlay.ensureBinary(this.settings.downloadMirror, { forceRebuild: true })
+      const mode = this.getEffectiveDisplayMode()
+      if (this.isMacosDesktopMode(mode)) {
+        await this.ensureAndStartMacosOverlay(mode, false)
+      }
+      this.publishCurrentState()
+      return 'macOS 原生透明悬浮壳编译完成！'
+    }
     if (process.platform !== 'win32') {
-      return 'macOS / Linux 使用 Orca 原生右侧栏 Live2D 面板，无需下载任何悬浮窗外壳。'
+      return 'Linux 使用 Orca 原生右侧栏 Live2D 面板，无需下载任何悬浮窗外壳。'
     }
     if (this.bootstrap.isBusy()) {
       return '正在下载组件，请稍候...'
@@ -1000,10 +1385,20 @@ class Live2DPetController {
     this.settings = normalized
     const nextMode = this.getEffectiveDisplayMode()
 
-    if (prevMode === 'overlay' && nextMode === 'sidebar') {
+    if (prevMode === 'overlay' && nextMode !== 'overlay') {
       this.shell.stop()
-    } else if (prevMode === 'sidebar' && nextMode === 'overlay' && this.bootstrap.isShellReady()) {
+    } else if (prevMode !== 'overlay' && nextMode === 'overlay' && this.bootstrap.isShellReady()) {
       this.startShell()
+    }
+
+    if (this.isMacosDesktopMode(prevMode) && !this.isMacosDesktopMode(nextMode)) {
+      this.macosOverlay.stop()
+    } else if (this.isMacosDesktopMode(nextMode)) {
+      if (this.macosOverlay.isRunning()) {
+        this.macosOverlay.setMode(nextMode)
+      } else {
+        void this.ensureAndStartMacosOverlay(nextMode)
+      }
     }
 
     if (this.canUseCapability('settings:own')) {
@@ -1078,13 +1473,22 @@ class Live2DPetController {
     this.disposables.push(
       this.orca.panels.handle('pet.selectTarget', async (input) => {
         const nextMode: TargetMode =
-          input?.mode === 'session' && input?.sessionId ? 'session' : 'workspace'
+          input?.mode === 'bot' && input?.botName
+            ? 'bot'
+            : input?.mode === 'session' && input?.sessionId
+              ? 'session'
+              : 'workspace'
         const nextSession = nextMode === 'session' ? String(input.sessionId) : ''
+        const nextBot = nextMode === 'bot' ? String(input.botName) : ''
         this.targetMode = nextMode
         this.pinnedSessionId = nextSession
-        this.savePinConfig(nextMode, nextSession)
+        this.pinnedBotName = nextBot
+        this.savePinConfig(nextMode, nextSession, nextBot)
+        this.ensureBotPolling()
         if (nextMode === 'session' && !this.sessions.has(nextSession)) {
           await this.refreshAllWorkspaceSessions()
+        } else if (nextMode === 'bot') {
+          await this.botMonitor.refresh(this.workspacePermissionIds)
         }
         return this.publishCurrentState()
       })
@@ -1092,8 +1496,65 @@ class Live2DPetController {
 
     this.disposables.push(
       this.orca.panels.handle('pet.refreshSessions', async () => {
-        await this.refreshAllWorkspaceSessions()
+        await Promise.all([
+          this.refreshAllWorkspaceSessions(),
+          this.botMonitor.refresh(this.workspacePermissionIds)
+        ])
         return this.publishCurrentState()
+      })
+    )
+
+    this.disposables.push(
+      this.orca.panels.handle('pet.setDisplayMode', async (input) => {
+        const nextMode: DisplayMode =
+          input?.displayMode === 'desktop-all' ||
+          input?.displayMode === 'desktop-orca' ||
+          input?.displayMode === 'overlay' ||
+          input?.displayMode === 'sidebar'
+            ? input.displayMode
+            : 'sidebar'
+        const payload = await this.persistSettingsPatch({ displayMode: nextMode })
+        const eff = this.getEffectiveDisplayMode()
+        if (this.isMacosDesktopMode(eff) && !this.macosOverlay.isRunning()) {
+          await this.ensureAndStartMacosOverlay(eff)
+          return this.buildSidebarStatePayload()
+        }
+        return payload
+      })
+    )
+
+    this.disposables.push(
+      this.orca.panels.handle('pet.resetPosition', () => {
+        this.macosPrefs = { zoomPct: this.macosPrefs.zoomPct }
+        this.persistMacosPrefs()
+        const sent = this.macosOverlay.resetPosition()
+        return { ok: sent || !this.macosOverlay.isRunning() }
+      })
+    )
+
+    this.disposables.push(
+      this.orca.panels.handle('pet.triggerDemo', (input) => {
+        const state = input?.state ?? 'clear'
+        return {
+          ok: this.macosOverlay.triggerDemo(state, {
+            text: typeof input?.text === 'string' ? input.text : undefined,
+            botName: typeof input?.botName === 'string' ? input.botName : undefined
+          })
+        }
+      })
+    )
+
+    this.disposables.push(
+      this.orca.panels.handle('pet.getOverlayHealth', async () => {
+        return await this.macosOverlay.queryHealth()
+      })
+    )
+
+    this.disposables.push(
+      this.orca.panels.handle('pet.probeOverlayHit', async (input) => {
+        const lx = typeof input?.lx === 'number' ? input.lx : 0.5
+        const ly = typeof input?.ly === 'number' ? input.ly : 0.5
+        return await this.macosOverlay.probeHit(lx, ly)
       })
     )
 
@@ -1126,11 +1587,24 @@ class Live2DPetController {
       try {
         const savedTarget = await this.orca.storage.get(STORAGE_KEY_TARGET)
         if (savedTarget && typeof savedTarget === 'object' && !Array.isArray(savedTarget)) {
-          const obj = savedTarget as { mode?: unknown; sessionId?: unknown }
-          if (obj.mode === 'session' && typeof obj.sessionId === 'string' && obj.sessionId) {
+          const obj = savedTarget as { mode?: unknown; sessionId?: unknown; botName?: unknown }
+          if (obj.mode === 'bot' && typeof obj.botName === 'string' && obj.botName) {
+            this.targetMode = 'bot'
+            this.pinnedBotName = obj.botName
+          } else if (obj.mode === 'session' && typeof obj.sessionId === 'string' && obj.sessionId) {
             this.targetMode = 'session'
             this.pinnedSessionId = obj.sessionId
           }
+        }
+      } catch {
+        // Non-fatal.
+      }
+      try {
+        const savedMacos = await this.orca.storage.get(STORAGE_KEY_MACOS_OVERLAY)
+        if (savedMacos && typeof savedMacos === 'object' && !Array.isArray(savedMacos)) {
+          this.macosPrefs = StateMapper.normalizeMacosOverlayPrefs(
+            savedMacos as Record<string, unknown>
+          )
         }
       } catch {
         // Non-fatal.
@@ -1158,9 +1632,63 @@ class Live2DPetController {
     )
 
     this.disposables.push(
+      this.orca.commands.register('mode-desktop-all', async () => {
+        if (process.platform !== 'darwin') {
+          return '全桌面常驻悬浮模式当前仅支持 macOS；其他平台请使用侧栏或 Windows overlay 模式。'
+        }
+        await this.persistSettingsPatch({ displayMode: 'desktop-all' })
+        await this.ensureAndStartMacosOverlay('desktop-all')
+        return '已切换至 macOS 全桌面常驻悬浮模式。'
+      })
+    )
+
+    this.disposables.push(
+      this.orca.commands.register('mode-desktop-orca', async () => {
+        if (process.platform !== 'darwin') {
+          return '仅跟随 Orca 悬浮模式当前仅支持 macOS；其他平台请使用侧栏或 Windows overlay 模式。'
+        }
+        await this.persistSettingsPatch({ displayMode: 'desktop-orca' })
+        await this.ensureAndStartMacosOverlay('desktop-orca')
+        return '已切换至 macOS 仅跟随 Orca 悬浮模式。'
+      })
+    )
+
+    this.disposables.push(
+      this.orca.commands.register('mode-sidebar', async () => {
+        await this.persistSettingsPatch({ displayMode: 'sidebar' })
+        return '已收回至 Orca 右侧栏模式。'
+      })
+    )
+
+    this.disposables.push(
+      this.orca.commands.register('reset-position', () => {
+        this.macosPrefs = { zoomPct: this.macosPrefs.zoomPct }
+        this.persistMacosPrefs()
+        const sent = this.macosOverlay.resetPosition()
+        return sent ? '已重置桌面悬浮位置到右下角。' : '已清除保存坐标（下次启动悬浮时将回到右下角）。'
+      })
+    )
+
+    this.disposables.push(
       this.orca.commands.register('toggle-pet', async () => {
+        if (process.platform === 'darwin') {
+          const cur = this.getEffectiveDisplayMode()
+          const next: DisplayMode =
+            cur === 'sidebar' ? 'desktop-all' : cur === 'desktop-all' ? 'desktop-orca' : 'sidebar'
+          await this.persistSettingsPatch({ displayMode: next })
+          if (next === 'desktop-all' || next === 'desktop-orca') {
+            await this.ensureAndStartMacosOverlay(next)
+          }
+          const label =
+            next === 'desktop-all'
+              ? '全桌面常驻悬浮'
+              : next === 'desktop-orca'
+                ? '仅跟随 Orca 悬浮'
+                : 'Orca 右侧栏'
+          return `已切换显示模式：${label}`
+        }
         if (this.getEffectiveDisplayMode() === 'sidebar') {
-          return '当前为 Orca 原生右侧栏模式（免下载外壳）。请点击底部状态栏 Live2D 图标或命令面板「Live2D Pet: Open / Toggle Right Sidebar Panel」打开右侧栏。'
+          return '当前为 Orca 原生右侧栏模式（免下载外壳）。请点击命令面板「Live2D Pet: Open / Toggle Right Sidebar Panel」打开右侧栏。'
         }
         if (!this.bootstrap.isShellReady()) {
           return await this.runShellBootstrap()
@@ -1221,14 +1749,23 @@ class Live2DPetController {
             const prevMode = this.getEffectiveDisplayMode()
             this.settings = StateMapper.normalizeSettings(raw)
             const nextMode = this.getEffectiveDisplayMode()
-            if (prevMode === 'overlay' && nextMode === 'sidebar') {
+            if (prevMode === 'overlay' && nextMode !== 'overlay') {
               this.shell.stop()
             } else if (
-              prevMode === 'sidebar' &&
+              prevMode !== 'overlay' &&
               nextMode === 'overlay' &&
               this.bootstrap.isShellReady()
             ) {
               this.startShell()
+            }
+            if (this.isMacosDesktopMode(prevMode) && !this.isMacosDesktopMode(nextMode)) {
+              this.macosOverlay.stop()
+            } else if (this.isMacosDesktopMode(nextMode)) {
+              if (this.macosOverlay.isRunning()) {
+                this.macosOverlay.setMode(nextMode)
+              } else {
+                void this.ensureAndStartMacosOverlay(nextMode)
+              }
             }
             this.publishCurrentState()
 
@@ -1273,8 +1810,14 @@ class Live2DPetController {
       this.publishCurrentState()
     }
 
-    if (this.getEffectiveDisplayMode() === 'overlay' && this.visible && this.bootstrap.isShellReady()) {
+    this.ensureBotPolling()
+    void this.refreshBotsAndPublishIfChanged()
+
+    const effMode = this.getEffectiveDisplayMode()
+    if (effMode === 'overlay' && this.visible && this.bootstrap.isShellReady()) {
       this.startShell()
+    } else if (this.isMacosDesktopMode(effMode)) {
+      void this.ensureAndStartMacosOverlay(effMode)
     } else {
       void this.updateStatusBar()
     }
@@ -1296,6 +1839,14 @@ class Live2DPetController {
       clearInterval(this.pinPollTimer)
       this.pinPollTimer = null
     }
+    if (this.botPollTimer) {
+      clearInterval(this.botPollTimer)
+      this.botPollTimer = null
+    }
+    if (this.botRefreshDebounce) {
+      clearTimeout(this.botRefreshDebounce)
+      this.botRefreshDebounce = null
+    }
     for (const bucket of this.buckets.values()) {
       bucket.dispose()
     }
@@ -1303,6 +1854,7 @@ class Live2DPetController {
     this.sessions.clear()
     this.workspaces.clear()
     this.shell.stop()
+    this.macosOverlay.stop()
   }
 }
 

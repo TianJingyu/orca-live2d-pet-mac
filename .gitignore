@@ -2,6 +2,12 @@
 /shell/target/
 /shell/.cargo/
 
+# macOS Swift shell build artifacts & app bundles
+/shell-macos/.build/
+/shell-macos/bin/
+*.dSYM/
+*.app/
+
 # Runtime state, logs, captures, downloaded archives
 /runtime/
 *.log

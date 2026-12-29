@@ -776,6 +776,30 @@
       } catch {}
     }
 
+    probePixelAlphaAt(vx, vy) {
+      if (!this.isReady) return { hit: false, alpha: 0 };
+      const gl = this.app.renderer?.gl;
+      if (!gl || typeof gl.readPixels !== "function") return { hit: false, alpha: 0 };
+      const rect = this.canvas.getBoundingClientRect();
+      if (!(rect.width > 0 && rect.height > 0)) return { hit: false, alpha: 0 };
+      const cx = Math.floor(((vx - rect.left) / rect.width) * this.canvas.width);
+      const cy = Math.floor(((vy - rect.top) / rect.height) * this.canvas.height);
+      if (cx < 0 || cy < 0 || cx >= this.canvas.width || cy >= this.canvas.height) {
+        return { hit: false, alpha: 0 };
+      }
+      const py = this.canvas.height - 1 - cy;
+      if (!this._hitPixel) {
+        this._hitPixel = new Uint8Array(4);
+      }
+      try {
+        gl.readPixels(cx, py, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, this._hitPixel);
+        const alpha = this._hitPixel[3] || 0;
+        return { hit: alpha > ALPHA_VISIBLE, alpha };
+      } catch {
+        return { hit: false, alpha: 0 };
+      }
+    }
+
     probeAlphaAt(vx, vy) {
       if (!this.isReady) return false;
       const gl = this.app.renderer?.gl;

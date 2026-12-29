@@ -446,6 +446,22 @@ export class RuntimeBootstrapManager {
     return join(this.binDir, `orca-live2d-pet-shell-${PINNED_SHELL_RELEASE.tag}.exe`)
   }
 
+  macosShellBinaryPath(): string {
+    return join(this.binDir, 'orca-live2d-pet-macos')
+  }
+
+  macosShellStampPath(): string {
+    return `${this.macosShellBinaryPath()}.sha256`
+  }
+
+  static downloadHttpsFile(
+    rawUrl: string,
+    destPath: string,
+    onPercent?: (pct: number) => void
+  ): Promise<void> {
+    return RuntimeBootstrapManager.downloadToFile(rawUrl, destPath, onPercent)
+  }
+
   resolveShellExecutable(): string | null {
     const devCandidates = [
       join(this.pluginRoot, 'shell', 'target', 'release', 'orca-live2d-pet-shell.exe'),
@@ -727,6 +743,132 @@ export class RuntimeBootstrapManager {
   }
 
   /**
+   * Resolves the active model for the macOS native transparent floating shell (`orca-pet://local/...`).
+   * Zero external requests and zero localhost ports: every returned URL points to local disk via WKURLSchemeHandler.
+   */
+  resolveMacosOverlayModelSource(
+    settings: Pick<PetSettings, 'modelPreset' | 'customModelPath'>
+  ): {
+    modelId: ModelPresetId
+    modelUrl: string
+    customModelDir: string
+    needsDownload: boolean
+    error: string
+  } {
+    const preset = settings.modelPreset
+    const trimmedCustom = settings.customModelPath.trim()
+
+    if (preset === 'custom') {
+      if (!trimmedCustom) {
+        return {
+          modelId: 'custom',
+          modelUrl: '',
+          customModelDir: '',
+          needsDownload: false,
+          error: '请在侧栏或设置中填写本地 .model3.json 路径或 https:// 地址'
+        }
+      }
+      if (/^https:\/\//i.test(trimmedCustom)) {
+        const remoteDir = join(this.modelsDir, 'custom-remote')
+        const markerPath = join(remoteDir, SAMPLE_COMPLETE_MARKER)
+        if (existsSync(markerPath)) {
+          try {
+            const marker = JSON.parse(readFileSync(markerPath, 'utf8')) as {
+              cacheKey?: string
+              entryFile?: string
+            }
+            if (
+              marker.cacheKey === this.remoteCustomCacheKey(trimmedCustom) &&
+              marker.entryFile &&
+              existsSync(join(remoteDir, marker.entryFile))
+            ) {
+              return {
+                modelId: 'custom',
+                modelUrl: `orca-pet://local/models/custom-remote/${marker.entryFile
+                  .split(/[\\/]+/)
+                  .filter(Boolean)
+                  .map(encodeURIComponent)
+                  .join('/')}`,
+                customModelDir: '',
+                needsDownload: false,
+                error: ''
+              }
+            }
+          } catch {}
+        }
+        return {
+          modelId: 'custom',
+          modelUrl: '',
+          customModelDir: '',
+          needsDownload: true,
+          error: ''
+        }
+      }
+
+      const local = this.resolveLocalCustomModel(trimmedCustom)
+      if (!local) {
+        return {
+          modelId: 'custom',
+          modelUrl: '',
+          customModelDir: '',
+          needsDownload: false,
+          error: `未找到可用的本地模型文件或目录：${trimmedCustom}`
+        }
+      }
+      return {
+        modelId: 'custom',
+        modelUrl: `orca-pet://local/custom-model/${encodeURIComponent(local.entry)}`,
+        customModelDir: local.dir,
+        needsDownload: false,
+        error: ''
+      }
+    }
+
+    const pack = RuntimeBootstrapManager.getDownloadablePack(preset)
+    if (pack) {
+      const dir = join(this.modelsDir, pack.folderName)
+      const entry = this.findModelEntryInDir(dir, pack.entryFile)
+      if (entry) {
+        return {
+          modelId: pack.id,
+          modelUrl: `orca-pet://local/models/${pack.folderName}/${encodeURIComponent(entry)}`,
+          customModelDir: '',
+          needsDownload: false,
+          error: ''
+        }
+      }
+      return {
+        modelId: pack.id,
+        modelUrl: '',
+        customModelDir: '',
+        needsDownload: true,
+        error: ''
+      }
+    }
+
+    const sample =
+      RuntimeBootstrapManager.getOfficialSample(preset) ?? OFFICIAL_SAMPLE_MODELS.hiyori
+    const dir = join(this.modelsDir, sample.folderName)
+    const entry = this.findModelEntryInDir(dir, sample.entryFile)
+    if (existsSync(join(dir, SAMPLE_COMPLETE_MARKER)) && entry) {
+      return {
+        modelId: sample.id,
+        modelUrl: `orca-pet://local/models/${sample.folderName}/${encodeURIComponent(entry)}`,
+        customModelDir: '',
+        needsDownload: false,
+        error: ''
+      }
+    }
+    return {
+      modelId: sample.id,
+      modelUrl: '',
+      customModelDir: '',
+      needsDownload: true,
+      error: ''
+    }
+  }
+
+  /**
    * Resolves the active model for the backward-compatible Windows transparent overlay shell.
    */
   resolveModelSource(
@@ -849,7 +991,7 @@ export class RuntimeBootstrapManager {
         url,
         {
           headers: {
-            'User-Agent': 'Orca-Live2D-Pet-Mac/0.2.0'
+            'User-Agent': 'Orca-Live2D-Pet-Mac/0.3.0'
           }
         },
         (res) => {

@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "live2d-pet",
   "name": "Live2D Pet",
-  "version": "0.2.0",
-  "description": "macOS (Apple Silicon / Intel) native Orca right-sidebar Live2D companion (zero .exe download required; also cross-platform compatible with Windows/Linux sidebar & preserving upstream Windows overlay). Fork of HorizonZoot/orca-live2d-pet, adapted from ccgui-plugin-live2d-pets: mirrors workspace/session agent states with near-field gaze tracking, 4-zone touch reactions, 6 personas, ds-h-v3 singing loop + synced lyrics, community & official sample models cached offline via trusted-worker RPC. macOS 原生 Orca 右侧栏 Live2D 看板娘插件（免下载 .exe，兼容 Apple Silicon / Intel 及 Windows/Linux 侧栏，保留上游 Windows 悬浮窗模式）：实时镜像工作区/会话状态、近场眼神跟随、四部位点触与 6 套人设，经可信 Worker 离线代理加载全部模型。",
+  "version": "0.3.0",
+  "description": "macOS (Apple Silicon / Intel) native transparent floating desktop & Orca right-sidebar Live2D companion with 3-mode switching (All Spaces / Follow Orca / Right Sidebar). Fork of HorizonZoot/orca-live2d-pet, adapted from ccgui-plugin-live2d-pets: pure Swift AppKit+WKWebView shell with smart pixel click-through, native NSMenu, zero localhost port, zero new permissions, 4-zone touch reactions, 6 personas, ds-h-v3 singing loop + synced lyrics, offline models cached via trusted worker. macOS 原生透明桌面悬浮窗 + Orca 右侧栏三模式 Live2D 看板娘插件（全桌面常驻 / 仅跟随 Orca / 侧栏一键切换）：纯 Swift 原生壳、像素级鼠标穿透、原生右键菜单、零本地端口、零新增权限，实时镜像工作区/会话状态。",
   "icon": "assets/icon.png",
   "cover": {
     "path": "assets/cover.jpg",
@@ -50,13 +50,14 @@
       {
         "key": "displayMode",
         "title": "Display Mode / 显示模式",
-        "description": "auto uses the built-in Orca right-sidebar panel on macOS, Linux, and Windows (zero native binary required). Choose overlay on Windows 10/11 to use the optional transparent desktop shell. auto 在全平台默认使用 Orca 原生右侧栏（免下载外壳）；Windows 10/11 可选 overlay 启用透明悬浮窗外壳。",
+        "description": "Switch seamlessly between Orca's right sidebar, macOS native transparent floating desktop (All Spaces), macOS floating following Orca only, or the legacy Windows overlay shell. 在 Orca 右侧栏、macOS 全桌面常驻悬浮、macOS 仅跟随 Orca 悬浮及 Windows 透明悬浮窗外壳间一键切换。",
         "type": "string",
-        "default": "auto",
-        "enum": ["auto", "sidebar", "overlay"],
+        "default": "sidebar",
+        "enum": ["sidebar", "desktop-all", "desktop-orca", "overlay"],
         "enumLabels": [
-          "Auto (Sidebar on macOS/Linux/Windows) / 自动（推荐右侧栏）",
-          "Orca Right Sidebar Panel / Orca 右侧栏面板（免外壳）",
+          "Orca Right Sidebar / Orca 右侧栏面板",
+          "macOS Floating Desktop (All Spaces) / macOS 全桌面常驻悬浮",
+          "macOS Floating (Follow Orca Only) / macOS 仅跟随 Orca 悬浮",
           "Windows Transparent Overlay Shell / Windows 透明悬浮窗外壳"
         ]
       },
@@ -185,11 +186,27 @@
       },
       {
         "id": "toggle-pet",
-        "title": "Live2D Pet: Toggle Overlay / Cycle Click-Through (Windows)"
+        "title": "Live2D Pet: Cycle Display Mode / 切换显示模式 (侧栏 / 全桌面 / 仅Orca)"
+      },
+      {
+        "id": "mode-desktop-all",
+        "title": "Live2D Pet: Floating Desktop (All Spaces) / 全桌面常驻悬浮"
+      },
+      {
+        "id": "mode-desktop-orca",
+        "title": "Live2D Pet: Floating Desktop (Follow Orca) / 仅跟随 Orca 悬浮"
+      },
+      {
+        "id": "mode-sidebar",
+        "title": "Live2D Pet: Dock to Right Sidebar / 收回 Orca 右侧栏"
+      },
+      {
+        "id": "reset-position",
+        "title": "Live2D Pet: Reset Desktop Position / 重置桌面悬浮位置到右下角"
       },
       {
         "id": "setup-runtime",
-        "title": "Live2D Pet: Download / Repair Windows Overlay Shell"
+        "title": "Live2D Pet: Build macOS Shell / Repair Windows Overlay Shell"
       },
       {
         "id": "install-model",
@@ -202,8 +219,8 @@
         "text": "Live2D",
         "icon": "bot",
         "tone": "neutral",
-        "tooltip": "Open / toggle Live2D Pet right sidebar panel",
-        "command": "open-sidebar"
+        "tooltip": "Cycle Live2D Pet display mode (Sidebar / Desktop All / Follow Orca)",
+        "command": "toggle-pet"
       }
     ]
   }

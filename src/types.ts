@@ -1,9 +1,18 @@
 export type PetState = 'idle' | 'thinking' | 'waiting' | 'done' | 'error'
 export type ClickMode = 'smart' | 'always' | 'never'
-export type TargetMode = 'workspace' | 'session'
+export type TargetMode = 'workspace' | 'bot' | 'session'
 export type BadgeVisibility = 'off' | 'hover' | 'always'
-export type DisplayMode = 'auto' | 'sidebar' | 'overlay'
-export type EffectiveDisplayMode = 'sidebar' | 'overlay'
+export type DisplayMode = 'sidebar' | 'desktop-all' | 'desktop-orca' | 'overlay' | 'auto'
+export type EffectiveDisplayMode = 'sidebar' | 'desktop-all' | 'desktop-orca' | 'overlay'
+export type MacosDisplayMode = 'desktop-all' | 'desktop-orca'
+export type DemoStateCommand =
+  | 'thinking'
+  | 'working'
+  | 'waiting'
+  | 'done'
+  | 'confirm'
+  | 'reply'
+  | 'clear'
 export type PanelBackgroundMode = 'theme' | 'stage'
 export type ModelCategory = 'community' | 'official' | 'custom'
 export type ModelPresetId =
@@ -36,6 +45,29 @@ export interface PanelPrefs {
   toolbarCollapsed: boolean
 }
 
+export interface MacosOverlayPrefs {
+  posX?: number
+  posY?: number
+  zoomPct: number
+}
+
+export interface MacosOverlayStatusSnapshot {
+  running: boolean
+  building: boolean
+  pid: number | null
+  windowId: number | null
+  mode: MacosDisplayMode | null
+  visible: boolean
+  ignoresMouseEvents: boolean
+  modelId: string
+  modelLoaded: boolean
+  webglActive: boolean
+  webglErrorCount: number
+  frontmostBundleId: string
+  buildMessage: string
+  error: string
+}
+
 export interface ModelCatalogEntry {
   id: ModelPresetId
   displayName: string
@@ -66,9 +98,38 @@ export interface SessionSummary {
   updatedAt: number
 }
 
+export interface BotInfo {
+  id: string
+  name: string
+  agent: string
+  specialty: string
+  paused: boolean
+  workspaceId: string
+  sessionId: string
+  state: PetState
+  needsConfirmation: boolean
+  confirmationPrompt: string
+  lastReply: string
+  lastReplyAt: number
+  updatedAt: number
+}
+
+export interface BotBubbleMessage {
+  id: string
+  kind: 'reply' | 'confirm'
+  botName: string
+  text: string
+  fullText: string
+  timestamp: number
+  workspaceId: string
+  sessionId: string
+  requiresAttention: boolean
+}
+
 export interface PinConfig {
   mode?: TargetMode
   session_id?: string
+  bot_name?: string
   refresh_nonce?: number
 }
 
@@ -99,6 +160,7 @@ export interface SidebarStatePayload {
   workspace_name: string
   target_mode: TargetMode
   pinned_session_id: string
+  pinned_bot_name: string
   target_key: string
   display_label: string
   model_id: string
@@ -109,10 +171,15 @@ export interface SidebarStatePayload {
   platform: NodeJS.Platform
   data_root: string
   sessions: SessionSummary[]
+  bots: BotInfo[]
+  needs_confirmation: boolean
+  confirmation_prompt: string
+  bot_message: BotBubbleMessage | null
   settings: PetSettings
   panel_prefs: PanelPrefs
   catalog: ModelCatalogEntry[]
   download: DownloadStatusSnapshot
+  overlay_status: MacosOverlayStatusSnapshot
   updatedAt: number
 }
 
@@ -164,16 +231,24 @@ export const VALID_MODEL_PRESETS: ReadonlySet<ModelPresetId> = new Set<ModelPres
 
 /**
  * Resolves the effective display mode for the current OS platform.
- * macOS, Linux, and any non-Windows platform always run in the native Orca sidebar panel.
- * Windows defaults to `sidebar` under `auto` (zero native binary required) and enables the
- * legacy transparent overlay shell only when explicitly set to `overlay`.
+ * - macOS (`darwin`): supports `sidebar`, `desktop-all`, and `desktop-orca`. Legacy `auto` and `overlay` fall back to `sidebar`.
+ * - Windows (`win32`): supports `sidebar` and explicit `overlay`.
+ * - Linux / others: always `sidebar`.
  */
 export function resolveEffectiveDisplayMode(
   displayMode: DisplayMode,
   platform: NodeJS.Platform = process.platform
 ): EffectiveDisplayMode {
-  if (platform !== 'win32') return 'sidebar'
-  return displayMode === 'overlay' ? 'overlay' : 'sidebar'
+  if (platform === 'darwin') {
+    if (displayMode === 'desktop-all' || displayMode === 'desktop-orca') {
+      return displayMode
+    }
+    return 'sidebar'
+  }
+  if (platform === 'win32') {
+    return displayMode === 'overlay' ? 'overlay' : 'sidebar'
+  }
+  return 'sidebar'
 }
 
 export class StateMapper {
@@ -197,12 +272,33 @@ export class StateMapper {
     return { zoomPct, toolbarCollapsed }
   }
 
+  static normalizeMacosOverlayPrefs(
+    raw: Record<string, unknown> | null | undefined
+  ): MacosOverlayPrefs {
+    const src = raw ?? {}
+    const rawZoom =
+      typeof src.zoomPct === 'number' && Number.isFinite(src.zoomPct) ? Math.round(src.zoomPct) : 100
+    const zoomPct = Math.max(60, Math.min(160, rawZoom))
+    const posX =
+      typeof src.posX === 'number' && Number.isFinite(src.posX) ? Math.round(src.posX) : undefined
+    const posY =
+      typeof src.posY === 'number' && Number.isFinite(src.posY) ? Math.round(src.posY) : undefined
+    return {
+      ...(posX !== undefined ? { posX } : {}),
+      ...(posY !== undefined ? { posY } : {}),
+      zoomPct
+    }
+  }
+
   static normalizeSettings(raw: Record<string, unknown> | null | undefined): PetSettings {
     const src = raw ?? {}
     const displayMode: DisplayMode =
-      src.displayMode === 'sidebar' || src.displayMode === 'overlay' || src.displayMode === 'auto'
+      src.displayMode === 'sidebar' ||
+      src.displayMode === 'desktop-all' ||
+      src.displayMode === 'desktop-orca' ||
+      src.displayMode === 'overlay'
         ? src.displayMode
-        : 'auto'
+        : 'sidebar'
     const modelPreset: ModelPresetId =
       typeof src.modelPreset === 'string' && VALID_MODEL_PRESETS.has(src.modelPreset as ModelPresetId)
         ? (src.modelPreset as ModelPresetId)

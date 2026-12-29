@@ -53,6 +53,15 @@
       this.btnRetry = document.getElementById("btn-retry");
       this.btnSwitchHiyori = document.getElementById("btn-switch-hiyori");
 
+      this.desktopCardEl = document.getElementById("desktop-control-card");
+      this.dcDotEl = document.getElementById("dc-dot");
+      this.dcTitleEl = document.getElementById("dc-title");
+      this.dcDescEl = document.getElementById("dc-desc");
+      this.dcMetaEl = document.getElementById("dc-meta");
+      this.dcBotMsgEl = document.getElementById("dc-bot-msg");
+      this.btnDcResetPos = document.getElementById("btn-dc-reset-pos");
+      this.displayModeRowEl = document.getElementById("display-mode-row");
+
       this.selectModel = document.getElementById("select-model");
       this.btnRedownload = document.getElementById("btn-redownload");
       this.customPathRow = document.getElementById("custom-path-row");
@@ -118,17 +127,20 @@
       this.currentStatePayload = null;
       this.currentModelUrl = "";
       this.currentModelId = "hiyori";
+      this.loadingModelUrl = "";
       this.modelLoadSeq = 0;
       this.downloadTriggeredFor = "";
       this.lastState = null;
       this.lastTargetKey = "";
       this.lastCatalogSig = "";
       this.lastSessionsSig = "";
+      this.lastBotMsgId = "";
       this.gazeX = 0;
       this.gazeY = 0;
       this.hasGaze = false;
 
       this.settings = {
+        displayMode: "sidebar",
         modelPreset: "hiyori",
         persona: "healing",
         panelBackground: "theme",
@@ -137,10 +149,116 @@
         singDelaySec: 15,
         customModelPath: "",
       };
+      this.effectiveDisplayMode = "sidebar";
       this.panelPrefs = {
         zoomPct: 100,
         toolbarCollapsed: false,
       };
+    }
+
+    isDesktopFloatingMode() {
+      return (
+        this.effectiveDisplayMode === "desktop-all" ||
+        this.effectiveDisplayMode === "desktop-orca"
+      );
+    }
+
+    showBotBubble(msg, durationMs = 12000) {
+      if (!msg || !msg.text) return;
+      this.bubbleLyric = false;
+      this.bubbleEl.textContent = "";
+      const header = document.createElement("div");
+      header.className = "b-header";
+      header.textContent = msg.kind === "confirm"
+        ? `⚠ 需要确认 · ${msg.botName || "Bot"}`
+        : `💬 ${msg.botName || "Bot"} 回复`;
+      this.bubbleEl.appendChild(header);
+      const body = document.createElement("div");
+      body.className = "b-body";
+      body.textContent = msg.text;
+      this.bubbleEl.appendChild(body);
+      this.bubbleEl.classList.remove("lyric", "bot-reply", "bot-confirm");
+      this.bubbleEl.classList.add("visible", msg.kind === "confirm" ? "bot-confirm" : "bot-reply");
+      if (this.bubbleTimer) {
+        clearTimeout(this.bubbleTimer);
+        this.bubbleTimer = 0;
+      }
+      const ttl = msg.kind === "confirm" ? 0 : durationMs;
+      if (ttl > 0) {
+        this.bubbleTimer = setTimeout(() => {
+          this.bubbleTimer = 0;
+          this.bubbleEl.classList.remove("visible", "bot-reply", "bot-confirm");
+        }, ttl);
+      }
+    }
+
+    syncDesktopControlCard(payload) {
+      const isMac = payload.platform === "darwin";
+      this.displayModeRowEl?.classList.toggle("hidden", !isMac);
+      const eff = payload.effective_display_mode || "sidebar";
+      this.effectiveDisplayMode = eff;
+
+      for (const btn of document.querySelectorAll(".mode-btn, .dc-mode-btn")) {
+        const m = btn.getAttribute("data-mode");
+        btn.classList.toggle("active", m === eff);
+      }
+
+      const floating = this.isDesktopFloatingMode();
+      this.desktopCardEl?.classList.toggle("hidden", !floating);
+      this.canvas.classList.toggle("hidden", floating);
+      if (floating) {
+        this.hideBubble();
+        this.isActive = false;
+        this.director.pauseScript();
+        this.stage.syncTickers(false, this.settings.maxFps);
+
+        const ov = payload.overlay_status || {};
+        const modeLabel = eff === "desktop-all" ? "全桌面常驻" : "仅跟随 Orca";
+        const activeEntry = payload.catalog?.find((c) => c.id === payload.model_id);
+        const modelLabel = activeEntry?.shortName || payload.model_id || this.settings.modelPreset;
+
+        this.dcDotEl.classList.toggle("building", Boolean(ov.building));
+        this.dcDotEl.classList.toggle("error", Boolean(ov.error));
+
+        if (ov.building) {
+          this.dcTitleEl.textContent = "正在编译 macOS 透明悬浮壳…";
+          this.dcDescEl.textContent = ov.buildMessage || "首次启用需调用本机 swiftc 编译一次（后续零耗时复用）。";
+        } else if (ov.error) {
+          this.dcTitleEl.textContent = "桌面悬浮壳需要处理";
+          this.dcDescEl.textContent = ov.error;
+        } else {
+          this.dcTitleEl.textContent = "桌宠正在桌面悬浮运行";
+          this.dcDescEl.textContent =
+            "已暂停侧栏 WebGL 渲染，避免双倍 GPU 消耗。你可在下方继续切换模型、人设或一键收回侧栏。";
+        }
+
+        const pidPart = ov.pid ? `PID ${ov.pid}` : ov.building ? "编译中" : "启动中";
+        const visPart = ov.running ? (ov.visible ? "可见" : "已随 Orca 隐藏") : "未运行";
+        const targetText =
+          payload.target_mode === "bot" && payload.pinned_bot_name
+            ? `🤖 ${payload.pinned_bot_name}`
+            : payload.display_label || payload.workspace_name || "当前工作区";
+        this.dcMetaEl.textContent = `模式: ${modeLabel} · 跟随: ${targetText} · 模型: ${modelLabel} · 状态: ${payload.state || "idle"} · ${pidPart} (${visPart})`;
+
+        if (this.dcBotMsgEl) {
+          const bm = payload.bot_message;
+          if (bm && bm.text) {
+            this.dcBotMsgEl.classList.remove("hidden");
+            this.dcBotMsgEl.classList.toggle("confirm", bm.kind === "confirm");
+            const prefix = bm.kind === "confirm" ? `⚠ 需要确认 · ${bm.botName}` : `💬 ${bm.botName}`;
+            this.dcBotMsgEl.textContent = `${prefix}：${bm.text}`;
+          } else {
+            this.dcBotMsgEl.classList.add("hidden");
+            this.dcBotMsgEl.textContent = "";
+          }
+        }
+      } else {
+        this.isActive = true;
+        if (this.stage.app) {
+          this.stage.syncTickers(true, this.settings.maxFps);
+          this.stage.resizeToViewport();
+        }
+      }
     }
 
     hideBubble() {
@@ -434,7 +552,9 @@
       this.btnDrawerToggle.setAttribute("aria-expanded", String(!collapsed));
 
       const sessions = Array.isArray(payload.sessions) ? payload.sessions : [];
-      const sesSig = `${payload.workspace_name}|${sessions.map((x) => `${x.id}:${x.state}:${x.title}`).join("|")}`;
+      const bots = Array.isArray(payload.bots) ? payload.bots : [];
+      const botSig = bots.map((b) => `${b.name}:${b.state}:${b.needsConfirmation ? 1 : 0}`).join("|");
+      const sesSig = `${payload.workspace_name}#${botSig}#${sessions.map((x) => `${x.id}:${x.state}:${x.title}`).join("|")}`;
       if (sesSig !== this.lastSessionsSig) {
         this.lastSessionsSig = sesSig;
         this.selectTarget.textContent = "";
@@ -445,19 +565,39 @@
           : "跟随当前工作区";
         this.selectTarget.appendChild(wsOpt);
 
-        for (const ses of sessions) {
-          const opt = document.createElement("option");
-          opt.value = `session:${ses.id}`;
-          const prefix = ses.agent ? `${ses.agent} · ` : "";
-          const title = (ses.title || ses.id.slice(0, 8)).slice(0, 20);
-          opt.textContent = `[${ses.state}] ${prefix}${title}`;
-          this.selectTarget.appendChild(opt);
+        if (bots.length > 0) {
+          const botGroup = document.createElement("optgroup");
+          botGroup.label = "指定跟随 Bot";
+          for (const b of bots) {
+            const opt = document.createElement("option");
+            opt.value = `bot:${b.name}`;
+            const tag = b.needsConfirmation ? "⚠ 待确认" : b.state;
+            opt.textContent = `🤖 ${b.name} · ${tag}`;
+            botGroup.appendChild(opt);
+          }
+          this.selectTarget.appendChild(botGroup);
+        }
+
+        if (sessions.length > 0) {
+          const sesGroup = document.createElement("optgroup");
+          sesGroup.label = "锁定单个会话";
+          for (const ses of sessions) {
+            const opt = document.createElement("option");
+            opt.value = `session:${ses.id}`;
+            const prefix = ses.agent ? `${ses.agent} · ` : "";
+            const title = (ses.title || ses.id.slice(0, 8)).slice(0, 20);
+            opt.textContent = `[${ses.state}] ${prefix}${title}`;
+            sesGroup.appendChild(opt);
+          }
+          this.selectTarget.appendChild(sesGroup);
         }
       }
       this.selectTarget.value =
-        payload.target_mode === "session" && payload.pinned_session_id
-          ? `session:${payload.pinned_session_id}`
-          : "workspace:";
+        payload.target_mode === "bot" && payload.pinned_bot_name
+          ? `bot:${payload.pinned_bot_name}`
+          : payload.target_mode === "session" && payload.pinned_session_id
+            ? `session:${payload.pinned_session_id}`
+            : "workspace:";
     }
 
     applyDownloadProgress(progress) {
@@ -517,12 +657,17 @@
     }
 
     async loadVirtualModel(modelUrl, modelId) {
-      const mySeq = ++this.modelLoadSeq;
       if (!modelUrl) return;
       if (modelUrl === this.currentModelUrl && this.stage.isReady) {
         this.hideOverlay();
         return;
       }
+      if (modelUrl === this.loadingModelUrl) {
+        return;
+      }
+
+      const mySeq = ++this.modelLoadSeq;
+      this.loadingModelUrl = modelUrl;
 
       this.showOverlay({
         title: `正在加载 ${modelId}…`,
@@ -531,12 +676,22 @@
       });
 
       const nextSlot = PanelAssetBridge.parseVirtualModelUrl(modelUrl)?.slot || modelId;
+      const safePruneSlot = () => {
+        const activeUrl = this.loadingModelUrl || this.currentModelUrl;
+        const activeSlot = activeUrl
+          ? PanelAssetBridge.parseVirtualModelUrl(activeUrl)?.slot || ""
+          : "";
+        if (nextSlot && nextSlot !== activeSlot) {
+          this.assetBridge.pruneSlot(nextSlot);
+        }
+      };
       try {
         await this.stage.loadModel(modelUrl, this.director);
         if (mySeq !== this.modelLoadSeq) {
-          this.assetBridge.pruneSlot(nextSlot);
+          safePruneSlot();
           return;
         }
+        this.loadingModelUrl = "";
         this.currentModelUrl = modelUrl;
         this.currentModelId = modelId;
         this.downloadTriggeredFor = "";
@@ -552,7 +707,10 @@
           this.enterStateBehavior(targetState);
         }
       } catch (err) {
-        this.assetBridge.pruneSlot(nextSlot);
+        if (mySeq === this.modelLoadSeq) {
+          this.loadingModelUrl = "";
+        }
+        safePruneSlot();
         if (mySeq !== this.modelLoadSeq) return;
         const msg = String(err?.message || err);
         this.bridge.log("warn", `sidebar model load failed (${modelUrl}): ${msg}`);
@@ -588,8 +746,10 @@
 
       this.syncStageBackground();
       this.syncControls(payload);
+      this.syncDesktopControlCard(payload);
 
-      if (this.settings.maxFps !== prevFps) {
+      const floating = this.isDesktopFloatingMode();
+      if (!floating && this.settings.maxFps !== prevFps) {
         this.stage.syncTickers(this.isActive, this.settings.maxFps);
       }
 
@@ -605,6 +765,10 @@
 
       if (payload.download?.active) {
         this.applyDownloadProgress(payload.download);
+      } else if (floating) {
+        // Single active WebGL context rule: keep sidebar renderer paused while desktop shell runs.
+        this.hideOverlay();
+        return;
       } else if (payload.model_error) {
         this.showOverlay({
           title: "模型路径未就绪",
@@ -622,7 +786,13 @@
         void this.loadVirtualModel(payload.model_url, payload.model_id);
       }
 
-      if (!this.stage.isReady) return;
+      if (floating || !this.stage.isReady) return;
+
+      const bm = payload.bot_message;
+      if (bm && bm.id && bm.id !== this.lastBotMsgId) {
+        this.lastBotMsgId = bm.id;
+        this.showBotBubble(bm, bm.kind === "confirm" ? 0 : 12000);
+      }
 
       if (state !== this.lastState) {
         this.lastState = state;
@@ -675,6 +845,37 @@
     }
 
     bindEvents() {
+      for (const btn of document.querySelectorAll(".mode-btn, .dc-mode-btn")) {
+        btn.addEventListener("click", async () => {
+          const displayMode = btn.getAttribute("data-mode");
+          if (!displayMode) return;
+          try {
+            const updated = await this.orca.plugin.request("pet.setDisplayMode", { displayMode });
+            this.applyState(updated);
+          } catch (err) {
+            this.bridge.log("warn", `setDisplayMode failed: ${err}`);
+          }
+        });
+      }
+
+      if (this.btnDcResetPos) {
+        this.btnDcResetPos.addEventListener("click", async () => {
+          try {
+            await this.orca.plugin.request("pet.resetPosition", {});
+          } catch {}
+        });
+      }
+
+      for (const btn of document.querySelectorAll(".dc-demo-btn")) {
+        btn.addEventListener("click", async () => {
+          const state = btn.getAttribute("data-demo");
+          if (!state) return;
+          try {
+            await this.orca.plugin.request("pet.triggerDemo", { state });
+          } catch {}
+        });
+      }
+
       this.btnDrawerToggle.addEventListener("click", async () => {
         const nextCollapsed = !this.panelPrefs.toolbarCollapsed;
         this.panelPrefs.toolbarCollapsed = nextCollapsed;
@@ -736,11 +937,14 @@
 
       this.selectTarget.addEventListener("change", async () => {
         const raw = this.selectTarget.value;
+        const isBot = raw.startsWith("bot:");
         const isSession = raw.startsWith("session:");
+        const botName = isBot ? raw.slice("bot:".length) : "";
         const sessionId = isSession ? raw.slice("session:".length) : "";
         try {
           const updated = await this.orca.plugin.request("pet.selectTarget", {
-            mode: isSession ? "session" : "workspace",
+            mode: isBot ? "bot" : isSession ? "session" : "workspace",
+            botName,
             sessionId,
           });
           this.applyState(updated);

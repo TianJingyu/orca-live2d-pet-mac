@@ -25,6 +25,34 @@
       <canvas id="stage"></canvas>
       <div id="zoom-tip">100%</div>
 
+      <div id="desktop-control-card" class="hidden" role="region" aria-label="桌面悬浮控制卡">
+        <div class="dc-header">
+          <span id="dc-dot" class="dc-dot"></span>
+          <span class="dc-title" id="dc-title">桌宠正在桌面悬浮运行</span>
+        </div>
+        <div class="dc-desc" id="dc-desc">已暂停侧栏 WebGL 渲染，避免双倍 GPU 消耗。你可在下方继续切换模型、人设或一键收回侧栏。</div>
+        <div class="dc-meta" id="dc-meta"></div>
+        <div class="dc-bot-msg hidden" id="dc-bot-msg"></div>
+        <div class="dc-mode-grid" role="group" aria-label="显示模式切换">
+          <button type="button" class="btn small dc-mode-btn" data-mode="desktop-all">全桌面常驻</button>
+          <button type="button" class="btn small dc-mode-btn" data-mode="desktop-orca">仅跟随 Orca</button>
+          <button type="button" class="btn small dc-mode-btn" data-mode="sidebar">收回侧栏</button>
+        </div>
+        <div class="dc-actions">
+          <button id="btn-dc-reset-pos" type="button" class="btn small">重置位置到右下角</button>
+        </div>
+        <div class="dc-demo-row" role="group" aria-label="演示状态触发">
+          <span class="dc-demo-label">演示</span>
+          <button type="button" class="btn small dc-demo-btn" data-demo="thinking">思考</button>
+          <button type="button" class="btn small dc-demo-btn" data-demo="working">唱歌</button>
+          <button type="button" class="btn small dc-demo-btn" data-demo="waiting">等待</button>
+          <button type="button" class="btn small dc-demo-btn" data-demo="done">完成</button>
+          <button type="button" class="btn small dc-demo-btn" data-demo="confirm">确认气泡</button>
+          <button type="button" class="btn small dc-demo-btn" data-demo="reply">回复气泡</button>
+          <button type="button" class="btn small dc-demo-btn" data-demo="clear">恢复</button>
+        </div>
+      </div>
+
       <div id="overlay-card" class="hidden" role="status">
         <div class="oc-title" id="oc-title">正在准备模型…</div>
         <div class="oc-desc" id="oc-desc">正在经可信 Worker 缓存到本地，沙箱内保持零外网运行。</div>
@@ -40,6 +68,15 @@
     </main>
 
     <section id="control-drawer" aria-label="Live2D 控制面板">
+      <div class="drawer-row hidden" id="display-mode-row">
+        <span class="field-label">模式</span>
+        <div class="mode-seg" role="group" aria-label="显示模式">
+          <button type="button" class="btn small mode-btn" data-mode="sidebar">侧栏</button>
+          <button type="button" class="btn small mode-btn" data-mode="desktop-all">全桌面</button>
+          <button type="button" class="btn small mode-btn" data-mode="desktop-orca">仅 Orca</button>
+        </div>
+      </div>
+
       <div class="drawer-row">
         <label class="field-label" for="select-model">模型</label>
         <select id="select-model" class="ctrl-select"></select>
