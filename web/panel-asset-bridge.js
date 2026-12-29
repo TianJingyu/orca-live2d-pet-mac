@@ -225,7 +225,7 @@
           const isRateLimited =
             err?.code === "rate_limited" ||
             err?.retryable === true ||
-            /rate_limited|请求过多|too many requests/i.test(msg);
+            /rate_limited|请求过多|too many(?: panel)? requests/i.test(msg);
           if (!isRateLimited || attempt === MAX_CHUNK_RETRIES) {
             throw err;
           }

@@ -246,6 +246,65 @@ describe('web/panel-asset-bridge.js virtual offline proxy', () => {
     bridge.pruneSlot('ds-h-v3')
     assert.equal(bridge.cache.has('ds-h-v3::ds-h-v3.moc3'), false)
   })
+
+  test('retries plain "too many panel requests" errors with backoff', async () => {
+    const fakeWindow: Record<string, unknown> = {
+      fetch: async () => {
+        throw new Error('real network forbidden')
+      },
+      PIXI: { Texture: { fromURL: async () => ({}), from: () => ({}) } },
+      addEventListener: () => {}
+    }
+    const sandbox: Record<string, unknown> = {
+      window: fakeWindow,
+      URL,
+      Blob,
+      Response,
+      Event,
+      EventTarget,
+      TextDecoder,
+      atob: (b64: string) => Buffer.from(b64, 'base64').toString('binary'),
+      btoa: (bin: string) => Buffer.from(bin, 'binary').toString('base64'),
+      Uint8Array,
+      setTimeout,
+      clearTimeout,
+      HTMLImageElement: undefined
+    }
+    fakeWindow.window = fakeWindow
+    vm.createContext(sandbox)
+    vm.runInContext(readFileSync(join(PLUGIN_ROOT, 'web', 'panel-asset-bridge.js'), 'utf8'), sandbox)
+
+    const PanelAssetBridge = (fakeWindow.Live2DPet as {
+      PanelAssetBridge: new (
+        fn: (name: string, input: { slot: string; path: string; offset: number; length: number }) => Promise<unknown>
+      ) => { install: () => void }
+    }).PanelAssetBridge
+
+    let attempts = 0
+    const body = Buffer.from(JSON.stringify({ Version: 3 }))
+    const bridge = new PanelAssetBridge(async () => {
+      attempts++
+      if (attempts === 1) {
+        throw new Error('too many panel requests')
+      }
+      return {
+        mimeType: 'application/json',
+        totalSize: body.length,
+        offset: 0,
+        bytesRead: body.length,
+        nextOffset: body.length,
+        done: true,
+        dataBase64: body.toString('base64')
+      }
+    })
+    bridge.install()
+
+    const fetchFn = fakeWindow.fetch as (u: string) => Promise<Response>
+    const resp = await fetchFn('https://pet-model.orca.local/ds-h-v3/ds-h-v3.model3.json')
+    assert.equal(resp.status, 200)
+    assert.equal(attempts, 2)
+    assert.deepEqual(JSON.parse(await resp.text()), { Version: 3 })
+  })
 })
 
 describe('trusted-worker lifecycle and RPC contract', () => {
