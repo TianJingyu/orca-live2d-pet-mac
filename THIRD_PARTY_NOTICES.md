@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-The plugin, sidebar panel, and optional Windows overlay source code (`src/`, `web/*.js`, `web/*.css`, `web/*.html`, `shell/src/`) in this repository is licensed under the [MIT License](LICENSE).
+The plugin, sidebar panel, and optional Windows overlay source code (`src/`, `web/*.js`, `web/*.css`, `web/*.html`, `shell/src/`, `shell-macos/Sources/`) in this repository is licensed under the [MIT License](LICENSE).
 
 ## Upstream Attribution
 
@@ -16,6 +16,10 @@ Each vendored runtime script retains its original license and notice (see `web/v
 - **Live2D Cubism Core** (`vendor-live2dcubismcore.min.js`): Live2D Proprietary Software License (Redistributable Code)
 - **Live2D Cubism Framework** (`vendor-live2d-runtime.js`): Live2D Open Software License
 - **PixiJS 6.5.10** (`vendor-pixi.min.js`), **`@pixi/unsafe-eval`** (`vendor-pixi-unsafe-eval.min.js`), **`pixi-live2d-display`** (`vendor-live2d-display.cubism2.min.js`): MIT License
+
+## Working Animation Sprite Assets (`web/assets/dafeiyu-work/`)
+
+- **`keleus/deepseek-pet`** (`eat-1.webp`, `eat-2.webp`, `code-1.webp`, `code-2.webp`): Transparent chibi `ds-h-v3` eating/coding animation frames adapted under the **MIT License** (`Copyright (c) 2026 keleus`). The verbatim license notice is preserved in [`web/assets/dafeiyu-work/LICENSE-keleus-deepseek-pet.txt`](web/assets/dafeiyu-work/LICENSE-keleus-deepseek-pet.txt).
 
 ## Models
 

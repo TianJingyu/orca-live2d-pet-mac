@@ -4,6 +4,13 @@
 
 **专为 macOS（Apple Silicon / Intel）打造的原生透明桌面悬浮窗 + Orca 右侧栏三模式 Live2D 看板娘插件（全桌面常驻 / 仅跟随 Orca / 侧栏一键切换 · 指定跟随 Bot · 确认弹窗与回复气泡）· Native macOS transparent floating desktop & Orca sidebar Live2D companion.**
 
+### v0.3.1 透明四帧干饭敲电脑 · 空闲打滚卖萌 · 放大可滚动气泡 · Needs you 驻留实测 · Live v0.3.1 Highlights
+
+| 大肥鱼 `ds-h-v3` 四帧透明干饭 ↔ 敲电脑 | 空闲 360° 打滚撒娇 · 零气泡 | 放大可滚动多段对话气泡 |
+| :---: | :---: | :---: |
+| ![MIT 4-frame transparent working sprites for 大肥鱼 ds-h-v3 eating rice and typing on laptop](assets/screenshots/mac-v031-dafeiyu-working-sprites.png) | ![macOS transparent floating Live2D 大肥鱼 ds-h-v3 doing a 360-degree idle roll with zero speech bubbles](assets/screenshots/mac-v031-idle-cute.png) | ![Enlarged scrollable multi-paragraph reply bubble with dedicated header buttons on macOS](assets/screenshots/mac-v031-scroll-bubble.png) |
+| MIT 开源 `keleus/deepseek-pet` · 5.4s 循环 · 嘴角饭粒 | `idle` 每 10–18s 轮换 · 安全内缩不裁切 · 180ms 归零 | 1500 字保留换行/`• ` 列表 · 滚轮直滚 · 悬停暂停 |
+
 ### v0.3.0 macOS 原生透明桌面悬浮实测 · Live macOS Floating Desktop Screenshots
 
 | 大肥鱼 `ds-h-v3` + Bot 回复气泡 | 大肥鱼 `ds-h-v3` + 需要确认气泡 | Gemini `gemini-little` 热切换 |
@@ -28,7 +35,7 @@
 <a id="简体中文"></a>
 ## 简体中文
 
-### 一、v0.3.0 核心能力：三模式一键切换 + Bot 跟随与气泡互动
+### 一、v0.3.0–v0.3.1 核心能力：三模式一键切换 + Bot 跟随与气泡互动
 
 | 显示模式 | `displayMode` | 适用场景与行为 | GPU / 进程策略 |
 | --- | --- | --- | --- |
@@ -38,7 +45,13 @@
 
 > 任意入口均可一键切换模式与重置位置：**Orca 底部状态栏**、**侧栏控制卡/抽屉**、**命令面板**、**桌面原生右键 `NSMenu`**。
 
-#### 新增特性一览（v0.3.0）
+#### v0.3.1 新增特性一览
+- **MIT 手绘四帧透明 `ds-h-v3` 干饭敲电脑 `working` 动画**：通过公开只读 CLI `orca bot work list --bot <name> --json` 识别所跟随 Bot 名下的活跃子 worker，独立进入 `working`（`工作中`）状态（状态胶囊 `小助手 · 工作中…`）；在 `<canvas id="work-stage">` 上播放 `5.4s` 循环（`eat-1` 举高冒尖白米饭山 / `eat-2` 抱鲸鱼碗干饭+嘴角 3 粒白米饭 ↔ `code-1`/`code-2` 每 `155ms` 高速交替敲键盘+嘴角保留 2 粒饭粒），与站立 Live2D `#stage` 平滑交叉淡入淡出彻底消除双身/四手，保持透明像素级鼠标穿透。素材致谢 MIT 开源 [`keleus/deepseek-pet`](https://github.com/keleus/deepseek-pet)，并支持零改代码直接替换 `web/assets/dafeiyu-work/` 下 4 个 `.webp` 文件。
+- **空闲态打滚撒娇 & 卖萌互动（零自言自语）**：仅在 `state === 'idle'` 且页面可见、未拖拽、右键菜单关闭时每 `10–18s` 随机轮换 360° 中心锚定翻滚 / 左右晃滚与真实模型可爱表情/动作微编排；全程严格零气泡，翻滚时安全内缩防裁切发饰/皇冠/尾巴，拖拽/点触/新状态抵达时约 `180ms` 平滑归零。桌面右键 `NSMenu` 与侧栏控制卡均提供 `✨ 卖萌 / 打滚` 一键触发。
+- **放大可滚动多段对话气泡**：回复清洗上限放宽至 **`1500` 字符**，完整保留段落空行与 `• ` 列表换行（继续剥离 Markdown/`::orca-visual` 并严格过滤 `NO_REPLY`/`HEARTBEAT_OK`）；拆分为固定紧凑顶栏（来源标题 + 独立 `前往 Orca ↗` + `×` 关闭）与可滚动 `.bubble-body`，支持鼠标滚轮/触控板直滚、溢出底部渐变提示、悬停或滚动自动暂停消失（移开约 `5s` 恢复，默认 `28s` TTL），正文点击不误触窗口拖拽或误跳 Orca。
+- **Bot `Needs you` 持续停留「需要我」（`waiting`）状态**：通过公开只读 CLI `orca bot item list --bot <name> --status needs-you --json`（**零新增权限**）轮询活跃待选事项，自动过滤 `closedAt` 与未到期 `snoozedUntil`，绝不在用户可见文本中暴露 raw UID / hash；`needsYouCount > 0` 时稳居最高优先级 `waiting > error > thinking > working > done > idle`（压制卖萌打滚与干饭敲电脑，多项自动标注 `（共 N 项待确认）`）。点击 `×` 仅收起为**可点击的紧凑琥珀色状态胶囊**（`小助手 · 需要你确认…`），同时桌宠仍牢牢停留在 `waiting`；同一未变更确认键绝不重复自动弹窗，`desktop-orca` 下手动收起后不再打扰，新确认键抵达自动展开，`needsYouCount === 0` 立即恢复真实状态。
+
+#### 基础特性一览（v0.3.0）
 - **纯 Swift 原生透明悬浮壳（`shell-macos/`）**：仅依赖苹果系统自带 `AppKit` / `WebKit` / `CoreGraphics` / `Foundation`——**零第三方依赖、零 Electron、零本地 HTTP 端口**。
 - **自定义离线协议（`orca-pet://local/`）**：`WKURLSchemeHandler` 直接从磁盘安全提供 `web/` 资源与用户缓存模型，严格 canonical 路径包含校验与符号链接拦截。
 - **智能像素级鼠标穿透（零辅助功能授权弹窗）**：基于 `NSEvent.mouseLocation`（~35ms 节流，无需系统辅助功能/输入监控权限）配合 1×1 `gl.readPixels` 实时像素 alpha 探测——透明区域 100% 穿透至桌面或下方 App，实心角色区域与可点击对话气泡精准拦截点击/拖拽。
@@ -55,7 +68,7 @@
 ```sh
 orca plugin install TianJingyu/orca-live2d-pet-mac
 ```
-Orca 会展示插件请求的最小权限清单与审批指纹（`trusted-worker` + `agent:read`、`workspace:read`、`settings:own`、`storage:own`，**v0.3.0 零新增权限**），确认无误后加上 `--approve <fingerprint>` 启用即可。
+Orca 会展示插件请求的最小权限清单与审批指纹（`trusted-worker` + `agent:read`、`workspace:read`、`settings:own`、`storage:own`，**v0.3.0 / v0.3.1 零新增权限**），确认无误后加上 `--approve <fingerprint>` 启用即可。
 
 #### 方式 B：本地开发加载
 ```sh
@@ -140,6 +153,12 @@ This repository ([`TianJingyu/orca-live2d-pet-mac`](https://github.com/TianJingy
 | **Follow Orca Only** | `desktop-orca` | Shows when Orca is frontmost; hides & pauses WebGL (~0% GPU) when unfocused; **auto-reveals on confirmation prompts** | Sidebar pauses its WebGL; shell pauses WebGL when hidden |
 | **Orca Right Sidebar** | `sidebar` (default) | Zero-binary native Orca right-sidebar HTML panel (Apple Silicon, Intel, Windows, Linux) | macOS shell exits cleanly (**0 orphan processes**) |
 
+### v0.3.1 Highlights
+- **MIT Hand-Drawn 4-Frame `ds-h-v3` Working Sprites**: Detects active sub-workers via the documented read-only CLI `orca bot work list --bot <name> --json` to enter a distinct `working` state (`小助手 · 工作中…`). Cross-fades the standing Live2D canvas to `<canvas id="work-stage">` playing a 5.4s loop (`eat-1` lifted towering rice mountain / `eat-2` eating with rice grains at the mouth corner ↔ `code-1`/`code-2` alternating keyboard strokes every 155ms) with pixel-accurate click-through. Art adapted from MIT-licensed [`keleus/deepseek-pet`](https://github.com/keleus/deepseek-pet) and drop-in replaceable via the 4 `.webp` files in `web/assets/dafeiyu-work/`.
+- **Idle Cute & Playful Roll (Zero Self-Talk)**: Schedules random 10–18s rotations only when `idle`, visible, not dragging, and with the menu closed — alternating center-anchored 360° / rocking rolls (safely scaled inward to avoid clipping) and real model cute micro-motions. Strictly zero speech bubbles; smoothly recovers to neutral within ~180ms on drag, tap, or new state. One-click trigger via `NSMenu` and sidebar card.
+- **Enlarged Scrollable Reply Bubble**: Raises `cleanBotReplyForBubble` limit to **1,500 chars**, preserving paragraph breaks and `• ` bullets while stripping Markdown/`::orca-visual` and filtering `NO_REPLY`/`HEARTBEAT_OK`. Features a compact fixed header (`前往 Orca ↗` + `×`), native wheel/trackpad scrolling inside `.bubble-body`, overflow fade hint, hover/scroll auto-hide pause (resumes ~5s after leaving, 28s default TTL), and click isolation so interacting with the body never drags or misfires Orca.
+- **Persistent `waiting` State on Bot `Needs you` Items**: Polls active items via read-only `orca bot item list --bot <name> --status needs-you --json` (**zero new permissions**), filters `closedAt` and future `snoozedUntil`, and never renders raw UIDs/hashes. Holds top priority (`waiting > error > thinking > working > done > idle`) until `needsYouCount === 0`. Clicking `×` minimizes the amber card into a clickable compact amber pill while keeping `waiting` active without re-popping the same unchanged key (and stops nagging in `desktop-orca` when unfocused); new confirmation keys auto-expand.
+
 ### v0.3.0 Highlights
 - **Pure Swift macOS Shell (`shell-macos/`)**: Built with `AppKit`, `WebKit`, `CoreGraphics`, and `Foundation` only — **zero third-party deps, zero Electron, zero localhost port**.
 - **Offline `WKURLSchemeHandler` (`orca-pet://local/`)**: Serves plugin `web/` assets and locally cached models straight from disk with strict canonical path containment and symlink refusal.
@@ -172,5 +191,6 @@ orca plugin inspect .
 
 - **Upstream Orca Plugin**: [`HorizonZoot/orca-live2d-pet`](https://github.com/HorizonZoot/orca-live2d-pet) (MIT License)
 - **Original Live2D Companion & Assets**: [`MurasameCyan/ccgui-plugin-live2d-pets`](https://github.com/MurasameCyan/ccgui-plugin-live2d-pets) (MIT License)
+- **Working Sprite Artwork (`web/assets/dafeiyu-work/`)**: [`keleus/deepseek-pet`](https://github.com/keleus/deepseek-pet) (MIT License)
 - **Plugin, Panel & Shell Source**: [MIT License](LICENSE)
 - **Third-Party Runtimes & Models**: See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and `web/vendor/*.LICENSE*`.
