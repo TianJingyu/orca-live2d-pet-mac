@@ -124,8 +124,9 @@ class Live2DPetController {
   private lastPinRaw = ''
   private pinWatcher: FSWatcher | null = null
   private pinPollTimer: ReturnType<typeof setInterval> | null = null
-  private botPollTimer: ReturnType<typeof setInterval> | null = null
+  private botPollTimer: ReturnType<typeof setTimeout> | null = null
   private botRefreshDebounce: ReturnType<typeof setTimeout> | null = null
+  private botPollDisposed = false
   private workspacePermissionIds = new Set<string>()
   private lastBotSnapshotSig = ''
 
@@ -219,7 +220,7 @@ class Live2DPetController {
       const liveWsState = botWsId ? this.computeWorkspaceState(botWsId) : 'idle'
       const botCliState = bot?.state ?? 'idle'
       const mergedState =
-        STATE_PRIORITY[liveWsState] >= STATE_PRIORITY[botCliState] && liveWsState !== 'idle'
+        liveWsState !== 'idle' && STATE_PRIORITY[liveWsState] >= STATE_PRIORITY[botCliState]
           ? liveWsState
           : botCliState
       const needsConfirmation =
@@ -232,7 +233,7 @@ class Live2DPetController {
           `「${this.pinnedBotName}」正在等待你的确认，点击气泡前往 Orca 处理 →`
         : ''
       const botMessage: BotBubbleMessage | null = bot
-        ? BotMonitor.buildBubbleMessage({
+        ? this.botMonitor.getUnreadBubbleMessage({
             ...bot,
             state: finalState,
             needsConfirmation,
@@ -643,7 +644,15 @@ class Live2DPetController {
 
   private scheduleBucketDoneRelease(wsId: string, bucket: WorkspaceBucket): void {
     bucket.scheduleDoneRelease(() => {
-      if (this.activeWorkspaceId === wsId || this.targetMode === 'session') {
+      const pinnedBot =
+        this.targetMode === 'bot' && this.pinnedBotName
+          ? this.botMonitor.findByName(this.pinnedBotName)
+          : undefined
+      if (
+        this.activeWorkspaceId === wsId ||
+        this.targetMode === 'session' ||
+        (pinnedBot && pinnedBot.workspaceId === wsId)
+      ) {
         this.publishCurrentState()
       }
     })
@@ -660,7 +669,9 @@ class Live2DPetController {
     this.activeWorkspaceId = canonicalWsId
     this.activeWorkspaceName = rawWsName || this.workspaces.getName(canonicalWsId)
     if (!canonicalWsId) {
-      this.publishCurrentState()
+      if (this.targetMode !== 'bot') {
+        this.publishCurrentState()
+      }
       return
     }
     if (this.activeWorkspaceName) {
@@ -749,7 +760,9 @@ class Live2DPetController {
     }
 
     if (mySeq !== this.syncSeq || this.activeWorkspaceId !== canonicalWsId) return
-    this.publishCurrentState()
+    if (this.targetMode !== 'bot') {
+      this.publishCurrentState()
+    }
   }
 
   handleAgentStatusChanged(payload: {
@@ -794,6 +807,18 @@ class Live2DPetController {
       updatedAt: Date.now()
     })
 
+    const pinnedBot =
+      this.targetMode === 'bot' && this.pinnedBotName
+        ? this.botMonitor.findByName(this.pinnedBotName)
+        : undefined
+    const isTargetBotEvent = Boolean(
+      this.targetMode === 'bot' &&
+        pinnedBot &&
+        ((pinnedBot.workspaceId && pinnedBot.workspaceId === wsId) ||
+          (pinnedBot.sessionId &&
+            (pinnedBot.sessionId === payload.sessionId || pinnedBot.sessionId === paneId)))
+    )
+
     if (mapped === 'thinking' || mapped === 'waiting') {
       bucket.clearTimer()
       bucket.holdingDone = false
@@ -805,7 +830,7 @@ class Live2DPetController {
       bucket.setPane(paneId, 'error')
     } else if (mapped === 'done') {
       bucket.setPane(paneId, 'done')
-      if (wsId === this.activeWorkspaceId) {
+      if (wsId === this.activeWorkspaceId || isTargetBotEvent) {
         this.scheduleBucketDoneRelease(wsId, bucket)
       } else {
         bucket.unreadDone = true
@@ -814,61 +839,113 @@ class Live2DPetController {
       bucket.deletePane(paneId)
     }
 
-    const botChanged =
-      this.targetMode === 'bot' &&
-      Boolean(this.pinnedBotName) &&
-      (this.botMonitor.findByName(this.pinnedBotName)?.workspaceId === wsId || !this.botMonitor.findByName(this.pinnedBotName)?.workspaceId)
+    if (this.targetMode === 'bot') {
+      if (!isTargetBotEvent) {
+        return
+      }
+      this.publishCurrentState()
+      if (mapped === 'done' || mapped === 'waiting' || mapped === 'thinking') {
+        this.scheduleBotRefreshSoon(mapped === 'done' ? 250 : 350)
+      }
+      return
+    }
+
     if (
       this.targetMode === 'session' ||
-      botChanged ||
       wsId === this.activeWorkspaceId ||
       (this.activeWorkspaceId === null && wsId === UNASSIGNED_WS)
     ) {
       this.publishCurrentState()
       if (mapped === 'done' || mapped === 'waiting') {
-        this.scheduleBotRefreshSoon()
+        this.scheduleBotRefreshSoon(350)
       }
     }
   }
 
-  private scheduleBotRefreshSoon(): void {
+  private scheduleBotRefreshSoon(delayMs = 350): void {
     if (this.botRefreshDebounce) clearTimeout(this.botRefreshDebounce)
     this.botRefreshDebounce = setTimeout(() => {
       this.botRefreshDebounce = null
       void this.refreshBotsAndPublishIfChanged()
-    }, 350)
+    }, delayMs)
     if (typeof this.botRefreshDebounce.unref === 'function') {
       this.botRefreshDebounce.unref()
     }
   }
 
+  private async refreshWorkspacePermissionIds(): Promise<void> {
+    try {
+      const wsList = await this.orca.host.call('workspace.list', { includeStatus: true })
+      const permIds = new Set<string>()
+      for (const w of wsList.workspaces) {
+        this.workspaces.registerListRow(w)
+        if (w.status?.state === 'permission') {
+          permIds.add(w.id)
+        }
+      }
+      this.workspacePermissionIds = permIds
+    } catch {
+      // Keep last known permission set if workspace.list transiently fails.
+    }
+  }
+
   private async refreshBotsAndPublishIfChanged(forcePublish = false): Promise<void> {
-    const bots = await this.botMonitor.refresh(this.workspacePermissionIds)
-    const sig = bots
-      .map(
+    await this.refreshWorkspacePermissionIds()
+    const pinnedBotName = this.targetMode === 'bot' ? this.pinnedBotName : ''
+    const bots = await this.botMonitor.refresh({
+      workspacePermissionIds: this.workspacePermissionIds,
+      pinnedBotName
+    })
+    const activeBot = pinnedBotName ? this.botMonitor.findByName(pinnedBotName) : undefined
+    const unreadId = activeBot
+      ? this.botMonitor.getUnreadBubbleMessage(activeBot)?.id ?? ''
+      : ''
+    const sig = [
+      ...bots.map(
         (b) =>
-          `${b.name}:${b.state}:${b.needsConfirmation ? 1 : 0}:${b.lastReplyAt}:${b.lastReply.slice(0, 24)}`
-      )
-      .join('|')
+          `${b.name}:${b.workspaceId}:${b.sessionId}:${b.state}:${b.needsConfirmation ? 1 : 0}:${b.lastReplyAt}:${b.lastReply.slice(0, 24)}`
+      ),
+      `unread:${unreadId}`
+    ].join('|')
     if (forcePublish || sig !== this.lastBotSnapshotSig) {
       this.lastBotSnapshotSig = sig
       this.publishCurrentState()
     }
   }
 
-  private ensureBotPolling(): void {
-    const shouldPoll =
+  private shouldPollBots(): boolean {
+    return (
       this.targetMode === 'bot' ||
       (this.isMacosDesktopMode(this.getEffectiveDisplayMode()) && this.macosOverlay.isRunning())
-    if (shouldPoll && !this.botPollTimer) {
-      this.botPollTimer = setInterval(() => {
-        void this.refreshBotsAndPublishIfChanged()
-      }, 2500)
-      if (typeof this.botPollTimer.unref === 'function') {
-        this.botPollTimer.unref()
-      }
+    )
+  }
+
+  private scheduleNextBotPoll(): void {
+    if (this.botPollTimer) {
+      clearTimeout(this.botPollTimer)
+      this.botPollTimer = null
+    }
+    if (this.botPollDisposed || !this.shouldPollBots()) {
+      return
+    }
+    const intervalMs = this.targetMode === 'bot' ? 1800 : 3500
+    this.botPollTimer = setTimeout(() => {
+      this.botPollTimer = null
+      void this.refreshBotsAndPublishIfChanged().finally(() => {
+        this.scheduleNextBotPoll()
+      })
+    }, intervalMs)
+    if (typeof this.botPollTimer.unref === 'function') {
+      this.botPollTimer.unref()
+    }
+  }
+
+  private ensureBotPolling(): void {
+    const shouldPoll = this.shouldPollBots()
+    if (shouldPoll && !this.botPollTimer && !this.botPollDisposed) {
+      this.scheduleNextBotPoll()
     } else if (!shouldPoll && this.botPollTimer) {
-      clearInterval(this.botPollTimer)
+      clearTimeout(this.botPollTimer)
       this.botPollTimer = null
     }
   }
@@ -1488,7 +1565,10 @@ class Live2DPetController {
         if (nextMode === 'session' && !this.sessions.has(nextSession)) {
           await this.refreshAllWorkspaceSessions()
         } else if (nextMode === 'bot') {
-          await this.botMonitor.refresh(this.workspacePermissionIds)
+          await this.botMonitor.refresh({
+            workspacePermissionIds: this.workspacePermissionIds,
+            pinnedBotName: nextBot
+          })
         }
         return this.publishCurrentState()
       })
@@ -1498,7 +1578,10 @@ class Live2DPetController {
       this.orca.panels.handle('pet.refreshSessions', async () => {
         await Promise.all([
           this.refreshAllWorkspaceSessions(),
-          this.botMonitor.refresh(this.workspacePermissionIds)
+          this.botMonitor.refresh({
+            workspacePermissionIds: this.workspacePermissionIds,
+            pinnedBotName: this.targetMode === 'bot' ? this.pinnedBotName : ''
+          })
         ])
         return this.publishCurrentState()
       })
@@ -1737,6 +1820,7 @@ class Live2DPetController {
     )
 
     await this.loadPersistedState()
+    this.botPollDisposed = false
 
     this.disposables.push(
       this.orca.settings.onDidChange(() => {
@@ -1810,8 +1894,8 @@ class Live2DPetController {
       this.publishCurrentState()
     }
 
+    await this.refreshBotsAndPublishIfChanged(this.targetMode === 'bot')
     this.ensureBotPolling()
-    void this.refreshBotsAndPublishIfChanged()
 
     const effMode = this.getEffectiveDisplayMode()
     if (effMode === 'overlay' && this.visible && this.bootstrap.isShellReady()) {
@@ -1840,9 +1924,10 @@ class Live2DPetController {
       this.pinPollTimer = null
     }
     if (this.botPollTimer) {
-      clearInterval(this.botPollTimer)
+      clearTimeout(this.botPollTimer)
       this.botPollTimer = null
     }
+    this.botPollDisposed = true
     if (this.botRefreshDebounce) {
       clearTimeout(this.botRefreshDebounce)
       this.botRefreshDebounce = null

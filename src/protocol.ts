@@ -58,6 +58,12 @@ declare module 'orca' {
       output: MacosOverlayStatusSnapshot & {
         frame?: { x: number; y: number; w: number; h: number } | null
         zoomPct?: number
+        effectiveState?: string
+        targetMode?: string
+        pinnedBotName?: string
+        bubbleVisible?: boolean
+        bubbleText?: string
+        bubbleKind?: string
       }
     }
     'pet.probeOverlayHit': {

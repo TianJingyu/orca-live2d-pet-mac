@@ -643,7 +643,7 @@ final class OverlayController: NSObject, NSApplicationDelegate, WKNavigationDele
                     if let mid = dict["modelId"] as? String, !mid.isEmpty { self.currentModelId = mid }
                     if let errs = dict["webglErrorCount"] as? Int { self.webglErrorCount = errs }
                 }
-                self.ipc?.send([
+                var payload: [String: Any] = [
                     "type": "health",
                     "requestId": reqId,
                     "running": true,
@@ -659,7 +659,16 @@ final class OverlayController: NSObject, NSApplicationDelegate, WKNavigationDele
                     "frontmostBundleId": self.frontmostApp()?.bundleIdentifier ?? "",
                     "zoomPct": Int(round(self.zoom * 100.0)),
                     "frame": self.frameDict(),
-                ])
+                ]
+                if let dict = result as? [String: Any] {
+                    if let eff = dict["effectiveState"] as? String { payload["effectiveState"] = eff }
+                    if let tm = dict["targetMode"] as? String { payload["targetMode"] = tm }
+                    if let bn = dict["pinnedBotName"] as? String { payload["pinnedBotName"] = bn }
+                    if let bv = dict["bubbleVisible"] as? Bool { payload["bubbleVisible"] = bv }
+                    if let bt = dict["bubbleText"] as? String { payload["bubbleText"] = bt }
+                    if let bk = dict["bubbleKind"] as? String { payload["bubbleKind"] = bk }
+                }
+                self.ipc?.send(payload)
             }
 
         case "quit":

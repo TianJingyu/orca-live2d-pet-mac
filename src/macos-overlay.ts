@@ -75,6 +75,12 @@ export interface MacosOverlayEventCallbacks {
 export interface OverlayHealthResult extends MacosOverlayStatusSnapshot {
   frame?: { x: number; y: number; w: number; h: number } | null
   zoomPct?: number
+  effectiveState?: string
+  targetMode?: string
+  pinnedBotName?: string
+  bubbleVisible?: boolean
+  bubbleText?: string
+  bubbleKind?: string
 }
 
 export interface OverlayProbeHitResult {
@@ -730,7 +736,13 @@ export class MacosOverlayManager {
           waiter.resolve({
             ...this.getCachedStatus(),
             frame: this.lastFrame,
-            zoomPct: this.lastZoomPct
+            zoomPct: this.lastZoomPct,
+            ...(typeof msg.effectiveState === 'string' ? { effectiveState: msg.effectiveState } : {}),
+            ...(typeof msg.targetMode === 'string' ? { targetMode: msg.targetMode } : {}),
+            ...(typeof msg.pinnedBotName === 'string' ? { pinnedBotName: msg.pinnedBotName } : {}),
+            ...(typeof msg.bubbleVisible === 'boolean' ? { bubbleVisible: msg.bubbleVisible } : {}),
+            ...(typeof msg.bubbleText === 'string' ? { bubbleText: msg.bubbleText } : {}),
+            ...(typeof msg.bubbleKind === 'string' ? { bubbleKind: msg.bubbleKind } : {})
           })
         }
         break

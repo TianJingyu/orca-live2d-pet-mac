@@ -212,6 +212,14 @@ html.light body.bg-stage {
   border-color: rgba(129, 140, 248, 0.45);
   font-weight: 500;
 }
+#bubble.bot-status {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  border-color: rgba(129, 140, 248, 0.42);
+  pointer-events: none;
+}
 
 #zoom-tip {
   position: absolute;

@@ -65,7 +65,9 @@
       this.director = new MotionDirector(this.bridge, {
         isActive: () => this.isActive,
         getCurrentState: () => this.effectiveState(),
-        onLyricCue: (text) => this.showBubble(text, 0, { isLyric: true }),
+        onLyricCue: (text) => {
+          if (!this.isBotFollowMode()) this.showBubble(text, 0, { isLyric: true });
+        },
         onClearLyricBubble: () => {
           if (this.bubbleLyric) this.hideBubble();
         },
@@ -105,9 +107,12 @@
       this.realState = "idle";
       this.demoState = null;
       this.lastAppliedState = null;
+      this.targetMode = "workspace";
+      this.pinnedBotName = "";
       this.activeBotMsg = null;
       this.lastDisplayedBotMsgId = "";
       this.bubbleInteractive = false;
+      this.bubbleKind = "";
 
       this.settings = {
         persona: "healing",
@@ -123,6 +128,10 @@
       return this.demoState || this.realState || "idle";
     }
 
+    isBotFollowMode() {
+      return this.targetMode === "bot" && !this.demoState;
+    }
+
     hideBubble() {
       if (this.bubbleTimer) {
         clearTimeout(this.bubbleTimer);
@@ -131,19 +140,50 @@
       this.bubbleLyric = false;
       this.bubbleInteractive = false;
       this.activeBotMsg = null;
-      this.bubbleEl.classList.remove("visible", "lyric", "bot-reply", "bot-confirm", "interactive");
+      this.bubbleKind = "";
+      this.bubbleEl.classList.remove("visible", "lyric", "bot-reply", "bot-confirm", "bot-status", "interactive");
+    }
+
+    showBotStatusPill(state) {
+      if (this.activeBotMsg?.kind === "confirm" || this.activeBotMsg?.kind === "reply") {
+        return;
+      }
+      const botLabel = this.pinnedBotName ? this.pinnedBotName : "Bot";
+      const text =
+        state === "thinking"
+          ? `${botLabel} · 思考中…`
+          : state === "error"
+            ? `${botLabel} · 执行异常`
+            : "";
+      if (!text) {
+        if (this.bubbleKind === "status") this.hideBubble();
+        return;
+      }
+      this.bubbleLyric = false;
+      this.bubbleInteractive = false;
+      this.activeBotMsg = null;
+      this.bubbleKind = "status";
+      this.bubbleEl.textContent = text;
+      this.bubbleEl.classList.remove("lyric", "bot-reply", "bot-confirm", "interactive");
+      this.bubbleEl.classList.add("visible", "bot-status");
+      if (this.bubbleTimer) {
+        clearTimeout(this.bubbleTimer);
+        this.bubbleTimer = 0;
+      }
     }
 
     showBubble(text, durationMs = 3200, { isLyric = false } = {}) {
       if (!text) return;
+      if (this.isBotFollowMode()) return;
       if (this.activeBotMsg?.kind === "confirm" && !isLyric) {
         return;
       }
       this.bubbleLyric = Boolean(isLyric);
       this.bubbleInteractive = false;
       this.activeBotMsg = null;
+      this.bubbleKind = isLyric ? "lyric" : "chatter";
       this.bubbleEl.textContent = text;
-      this.bubbleEl.classList.remove("bot-reply", "bot-confirm", "interactive");
+      this.bubbleEl.classList.remove("bot-reply", "bot-confirm", "bot-status", "interactive");
       this.bubbleEl.classList.toggle("lyric", this.bubbleLyric);
       this.bubbleEl.classList.add("visible");
       if (this.bubbleTimer) {
@@ -154,6 +194,7 @@
         this.bubbleTimer = setTimeout(() => {
           this.bubbleTimer = 0;
           this.bubbleLyric = false;
+          this.bubbleKind = "";
           this.bubbleEl.classList.remove("visible", "lyric");
         }, durationMs);
       }
@@ -164,6 +205,7 @@
       this.bubbleLyric = false;
       this.activeBotMsg = msg;
       this.bubbleInteractive = true;
+      this.bubbleKind = msg.kind === "confirm" ? "confirm" : "reply";
       this.bubbleEl.textContent = "";
 
       const header = document.createElement("div");
@@ -194,7 +236,7 @@
         this.bubbleEl.appendChild(cta);
       }
 
-      this.bubbleEl.classList.remove("lyric", "bot-reply", "bot-confirm");
+      this.bubbleEl.classList.remove("lyric", "bot-reply", "bot-confirm", "bot-status");
       this.bubbleEl.classList.add(
         "visible",
         "interactive",
@@ -211,6 +253,7 @@
           this.bubbleTimer = 0;
           this.bubbleInteractive = false;
           this.activeBotMsg = null;
+          this.bubbleKind = "";
           this.bubbleEl.classList.remove("visible", "bot-reply", "bot-confirm", "interactive");
         }, ttl);
       }
@@ -268,6 +311,14 @@
     }
 
     showResidentStateLine(state, stageIdx = 0) {
+      if (this.isBotFollowMode()) {
+        if (state === "thinking" || state === "error") {
+          this.showBotStatusPill(state);
+        } else if (this.bubbleKind === "status") {
+          this.hideBubble();
+        }
+        return;
+      }
       const pool = this.personas.getStatePool(state, stageIdx);
       if (pool) {
         this.showBubble(this.personas.pickLine(pool), 0);
@@ -278,6 +329,9 @@
       if (this.thinkingSingTimer) {
         clearTimeout(this.thinkingSingTimer);
         this.thinkingSingTimer = 0;
+      }
+      if (this.isBotFollowMode() && !forceImmediate) {
+        return;
       }
       const eff = this.effectiveState();
       if (
@@ -313,6 +367,22 @@
     enterStateBehavior(state, { forceWorking = false } = {}) {
       this.clearThinkingTimers();
       this.director.clearScript();
+
+      if (this.isBotFollowMode()) {
+        if (this.bubbleKind === "chatter" || this.bubbleKind === "lyric") {
+          this.hideBubble();
+        }
+        if (state === "thinking" || state === "error") {
+          this.showBotStatusPill(state);
+        } else if (this.bubbleKind === "status") {
+          this.hideBubble();
+        }
+        void this.director.startGroup(STATE_MOTION_MAP[state] || ["Idle"], {
+          kind: "state",
+          slot: state,
+        });
+        return;
+      }
 
       if (state === "thinking") {
         this.showResidentStateLine("thinking", 0);
@@ -473,7 +543,9 @@
         if (this.demoState === "working") {
           this.enterStateBehavior("thinking", { forceWorking: true });
         } else if (eff === "idle") {
-          this.showBubble("桌宠上线啦~ 右键可切换模式与模型", 3000);
+          if (!this.isBotFollowMode()) {
+            this.showBubble("桌宠上线啦~ 右键可切换模式与模型", 3000);
+          }
         } else {
           this.enterStateBehavior(eff);
         }
@@ -516,6 +588,32 @@
     applyState(payload) {
       if (!payload || typeof payload !== "object") return;
 
+      const prevTargetMode = this.targetMode;
+      const prevBotName = this.pinnedBotName;
+      if (typeof payload.targetMode === "string" && payload.targetMode) {
+        this.targetMode = payload.targetMode;
+      }
+      if (typeof payload.pinnedBotName === "string") {
+        this.pinnedBotName = payload.pinnedBotName;
+      }
+      const switchedTarget =
+        this.targetMode !== prevTargetMode || this.pinnedBotName !== prevBotName;
+      if (switchedTarget && this.targetMode === "bot") {
+        this.clearThinkingTimers();
+        this.director.clearScript();
+        if (this.pinnedBotName !== prevBotName) {
+          this.lastDisplayedBotMsgId = "";
+        }
+        if (
+          this.bubbleKind === "chatter" ||
+          this.bubbleKind === "lyric" ||
+          this.bubbleKind === "status" ||
+          this.pinnedBotName !== prevBotName
+        ) {
+          this.hideBubble();
+        }
+      }
+
       const prevFps = this.settings.maxFps;
       const prevEnableSing = this.settings.enableSing;
       const prevSingDelay = this.settings.singDelaySec;
@@ -550,6 +648,41 @@
         }
       }
 
+      if (this.stage.isReady) {
+        const eff = this.effectiveState();
+        if (!this.demoState && (eff !== this.lastAppliedState || (switchedTarget && this.isBotFollowMode()))) {
+          this.lastAppliedState = eff;
+          this.enterStateBehavior(eff);
+        } else if (
+          !this.isBotFollowMode() &&
+          personaChanged &&
+          (eff === "thinking" || eff === "waiting") &&
+          !this.thinkingSingActive &&
+          !this.director.hasActiveLyrics()
+        ) {
+          this.showResidentStateLine(eff, this.currentStageIdx);
+        } else if (
+          !this.isBotFollowMode() &&
+          eff === "thinking" &&
+          !this.demoState &&
+          (this.settings.enableSing !== prevEnableSing ||
+            this.settings.singDelaySec !== prevSingDelay)
+        ) {
+          if (!this.settings.enableSing && this.thinkingSingActive) {
+            this.thinkingSingActive = false;
+            this.director.clearScript();
+            this.showResidentStateLine("thinking", this.currentStageIdx);
+            void this.director.startGroup(["Thinking", "Idle"], {
+              kind: "state",
+              slot: "thinking",
+            });
+          } else if (this.settings.enableSing && !this.thinkingSingActive) {
+            this.scheduleSingIfEnabled();
+          }
+        }
+      }
+
+      // Apply real Bot reply/confirm bubble LAST so state transitions can never overwrite it.
       const incomingBotMsg = payload.botMessage && typeof payload.botMessage === "object"
         ? payload.botMessage
         : null;
@@ -562,37 +695,8 @@
       } else if (!this.demoState && !incomingBotMsg && this.activeBotMsg?.kind === "confirm") {
         this.lastDisplayedBotMsgId = "";
         this.hideBubble();
-      }
-
-      if (!this.stage.isReady) return;
-
-      const eff = this.effectiveState();
-      if (!this.demoState && eff !== this.lastAppliedState) {
-        this.lastAppliedState = eff;
-        this.enterStateBehavior(eff);
-      } else if (
-        personaChanged &&
-        (eff === "thinking" || eff === "waiting") &&
-        !this.thinkingSingActive &&
-        !this.director.hasActiveLyrics()
-      ) {
-        this.showResidentStateLine(eff, this.currentStageIdx);
-      } else if (
-        eff === "thinking" &&
-        !this.demoState &&
-        (this.settings.enableSing !== prevEnableSing ||
-          this.settings.singDelaySec !== prevSingDelay)
-      ) {
-        if (!this.settings.enableSing && this.thinkingSingActive) {
-          this.thinkingSingActive = false;
-          this.director.clearScript();
-          this.showResidentStateLine("thinking", this.currentStageIdx);
-          void this.director.startGroup(["Thinking", "Idle"], {
-            kind: "state",
-            slot: "thinking",
-          });
-        } else if (this.settings.enableSing && !this.thinkingSingActive) {
-          this.scheduleSingIfEnabled();
+        if (this.isBotFollowMode() && (this.effectiveState() === "thinking" || this.effectiveState() === "error")) {
+          this.showBotStatusPill(this.effectiveState());
         }
       }
     }
@@ -696,8 +800,10 @@
         if (!this.stage.isReady) return;
         const rect = this.canvas.getBoundingClientRect();
         const part = this.stage.classifyTap(x - rect.left, y - rect.top);
-        const pool = this.personas.getTapPool(part);
-        this.showBubble(this.personas.pickLine(pool), 2800);
+        if (!this.isBotFollowMode()) {
+          const pool = this.personas.getTapPool(part);
+          this.showBubble(this.personas.pickLine(pool), 2800);
+        }
         this.suppressFocusUntil = Date.now() + 1800;
         void this.director.startGroup(TAP_MOTION_MAP[part] || ["TapBody"], {
           kind: "interaction",
@@ -789,14 +895,22 @@
           webglErrorCount: this.webglErrorCount,
         };
       };
-      window.__macGetHealth = () => ({
-        modelId: this.currentModelId,
-        modelLoaded: this.modelLoaded,
-        webglActive: this.isActive,
-        webglErrorCount: this.webglErrorCount,
-        effectiveState: this.effectiveState(),
-        zoomPct: this.currentZoomPct,
-      });
+      window.__macGetHealth = () => {
+        const visible = this.bubbleEl.classList.contains("visible");
+        return {
+          modelId: this.currentModelId,
+          modelLoaded: this.modelLoaded,
+          webglActive: this.isActive,
+          webglErrorCount: this.webglErrorCount,
+          effectiveState: this.effectiveState(),
+          zoomPct: this.currentZoomPct,
+          targetMode: this.targetMode,
+          pinnedBotName: this.pinnedBotName,
+          bubbleVisible: visible,
+          bubbleText: visible ? (this.bubbleEl.textContent || "") : "",
+          bubbleKind: visible ? this.bubbleKind : "",
+        };
+      };
     }
 
     boot() {

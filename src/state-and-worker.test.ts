@@ -401,4 +401,253 @@ describe('trusted-worker lifecycle and RPC contract', () => {
       await worker.deactivate()
     }
   })
+
+  test('strictly isolates targetMode=bot from unrelated workspace status events', async () => {
+    const host = mockHost({
+      results: {
+        'workspace.readContext': {
+          workspaceId: 'ws-other',
+          branch: 'main',
+          displayName: 'OtherWorkspace',
+          terminals: []
+        },
+        'workspace.list': {
+          workspaces: [
+            {
+              id: 'ws-other',
+              kind: 'folder',
+              name: 'OtherWorkspace',
+              path: '/tmp/other',
+              branch: 'main',
+              hostId: 'local',
+              status: { state: 'inactive', unread: false, terminalCount: 0, lastActivityAt: 10 }
+            }
+          ],
+          truncated: false
+        },
+        'agents.list': { agents: [] }
+      }
+    })
+    const worker = await mountWorker(workerModule, { host })
+    try {
+      await worker.request('pet.selectTarget', { mode: 'bot', botName: 'UnmatchedTestBot' })
+      const postsBefore = worker.posts.length
+      await worker.emit('agent.status.changed', {
+        workspaceId: 'ws-other',
+        paneKey: 'pane-unrelated',
+        terminalId: 't-unrelated',
+        title: 'Other Worker',
+        state: 'working',
+        receivedAt: 500
+      })
+      const after = await worker.request('pet.getState', {})
+      assert.equal(after.target_mode, 'bot')
+      assert.equal(after.pinned_bot_name, 'UnmatchedTestBot')
+      assert.equal(after.state, 'idle')
+      assert.equal(worker.posts.length, postsBefore)
+    } finally {
+      await worker.deactivate()
+    }
+  })
+})
+
+describe('web/overlay-macos.js bot follow mode suppresses self-talk', () => {
+  test('silences chatter, lyrics, and tap lines while preserving real reply and confirm bubbles', () => {
+    interface FakeEl {
+      className: string
+      textContent: string
+      style: Record<string, string>
+      children: FakeEl[]
+      classList: {
+        add: (...names: string[]) => void
+        remove: (...names: string[]) => void
+        toggle: (name: string, force?: boolean) => void
+        contains: (name: string) => boolean
+      }
+      appendChild: (c: FakeEl) => FakeEl
+      querySelector: () => FakeEl
+      getBoundingClientRect: () => {
+        left: number
+        top: number
+        right: number
+        bottom: number
+        width: number
+        height: number
+      }
+    }
+
+    function makeEl(): FakeEl {
+      const classes = new Set<string>()
+      const children: FakeEl[] = []
+      const el: FakeEl = {
+        className: '',
+        textContent: '',
+        style: {},
+        children,
+        classList: {
+          add: (...names: string[]) => names.forEach((n) => classes.add(n)),
+          remove: (...names: string[]) => names.forEach((n) => classes.delete(n)),
+          toggle: (name: string, force?: boolean) => {
+            if (force === undefined) {
+              if (classes.has(name)) classes.delete(name)
+              else classes.add(name)
+            } else if (force) classes.add(name)
+            else classes.delete(name)
+          },
+          contains: (name: string) => classes.has(name)
+        },
+        appendChild: (c: FakeEl) => {
+          children.push(c)
+          el.textContent += c.textContent
+          return c
+        },
+        querySelector: () => makeEl(),
+        getBoundingClientRect: () => ({ left: 0, top: 0, right: 200, bottom: 200, width: 200, height: 200 })
+      }
+      return el
+    }
+
+    const elements = new Map<string, FakeEl>()
+    const getEl = (id: string) => {
+      let el = elements.get(id)
+      if (!el) {
+        el = makeEl()
+        elements.set(id, el)
+      }
+      return el
+    }
+
+    const startedMotions: string[][] = []
+    const lyricCallbacks: Array<(t: string) => void> = []
+    const fakeWindow: Record<string, unknown> = {
+      innerWidth: 320,
+      innerHeight: 390,
+      webkit: { messageHandlers: { orcaPet: { postMessage: () => {} } } },
+      Live2DPet: {
+        PersonaCatalog: class {
+          setPersona() { return false }
+          has() { return true }
+          getStatePool() { return ['做好啦~'] }
+          getTapPool() { return ['干嘛点我~'] }
+          pickLine(pool: string[]) { return pool[0] }
+        },
+        WebGLRecoveryGuard: class { install() {} },
+        MotionDirector: class {
+          scriptedMotion = null
+          focusSuppressed = false
+          constructor(_bridge: unknown, opts: { onLyricCue: (t: string) => void }) {
+            lyricCallbacks.push(opts.onLyricCue)
+          }
+          hasMotionGroup() { return true }
+          isPlayingInteraction() { return false }
+          hasActiveLyrics() { return false }
+          clearScript() {}
+          pauseScript() {}
+          syncLyrics() {}
+          async startGroup(groups: string[]) {
+            startedMotions.push(groups)
+          }
+        },
+        Live2DStage: class {
+          isReady = true
+          app = null
+          static checkRuntimeCapabilities() {
+            return { hasPIXI: true, hasLive2DModel: true, hasCubismCore: true }
+          }
+          initPixi() {}
+          syncTickers() {}
+          resizeToViewport() {}
+          classifyTap() { return 'head' }
+          computeSymmetricGaze() { return { x: 0, y: 0 } }
+          applyGaze() {}
+          probePixelAlphaAt() { return { hit: true, alpha: 255 } }
+        }
+      }
+    }
+
+    const sandbox: Record<string, unknown> = {
+      window: fakeWindow,
+      document: {
+        getElementById: getEl,
+        createElement: () => makeEl()
+      },
+      console: { error: () => {}, warn: () => {}, log: () => {} },
+      performance: { now: () => 1000 },
+      setTimeout: () => 1,
+      clearTimeout: () => {}
+    }
+    vm.createContext(sandbox)
+    vm.runInContext(readFileSync(join(PLUGIN_ROOT, 'web', 'overlay-macos.js'), 'utf8'), sandbox)
+
+    const onOrcaState = fakeWindow.__onOrcaState as (p: Record<string, unknown>) => void
+    const macTapAt = fakeWindow.__macTapAt as (x: number, y: number) => void
+    const getHealth = fakeWindow.__macGetHealth as () => {
+      bubbleVisible: boolean
+      bubbleText: string
+      bubbleKind: string
+      effectiveState: string
+      targetMode: string
+      pinnedBotName: string
+    }
+
+    // Enter bot-follow mode in idle state: zero bubble.
+    onOrcaState({ targetMode: 'bot', pinnedBotName: '小助手', state: 'idle', botMessage: null })
+    assert.equal(getHealth().targetMode, 'bot')
+    assert.equal(getHealth().pinnedBotName, '小助手')
+    assert.equal(getHealth().bubbleVisible, false)
+    assert.equal(getHealth().bubbleText, '')
+
+    // Lyric cues and taps must not pop chatter in bot mode (motion still plays).
+    assert.equal(lyricCallbacks.length, 1)
+    lyricCallbacks[0]('♪ 哼歌歌词')
+    assert.equal(getHealth().bubbleVisible, false)
+    macTapAt(100, 100)
+    assert.equal(getHealth().bubbleVisible, false)
+    assert.ok(startedMotions.some((g) => g.includes('TapHead')))
+
+    // Thinking shows compact status pill only (not persona chatter).
+    onOrcaState({ targetMode: 'bot', pinnedBotName: '小助手', state: 'thinking', botMessage: null })
+    assert.equal(getHealth().bubbleVisible, true)
+    assert.equal(getHealth().bubbleKind, 'status')
+    assert.equal(getHealth().bubbleText, '小助手 · 思考中…')
+
+    // Real reply + state=done must keep the reply bubble intact (not overwritten by "做好啦~").
+    onOrcaState({
+      targetMode: 'bot',
+      pinnedBotName: '小助手',
+      state: 'done',
+      botMessage: {
+        id: 'reply:小助手:1:abcd1234',
+        kind: 'reply',
+        botName: '小助手',
+        text: '同步修复已完成',
+        requiresAttention: false
+      }
+    })
+    assert.equal(getHealth().bubbleVisible, true)
+    assert.equal(getHealth().bubbleKind, 'reply')
+    assert.ok(getHealth().bubbleText.includes('同步修复已完成'))
+    assert.equal(getHealth().bubbleText.includes('做好啦'), false)
+
+    // Confirmation bubble shows amber prompt, then clears cleanly on idle + null botMessage.
+    onOrcaState({
+      targetMode: 'bot',
+      pinnedBotName: '小助手',
+      state: 'waiting',
+      botMessage: {
+        id: 'confirm:小助手:2',
+        kind: 'confirm',
+        botName: '小助手',
+        text: '请确认继续',
+        requiresAttention: true
+      }
+    })
+    assert.equal(getHealth().bubbleVisible, true)
+    assert.equal(getHealth().bubbleKind, 'confirm')
+    assert.ok(getHealth().bubbleText.includes('请确认继续'))
+
+    onOrcaState({ targetMode: 'bot', pinnedBotName: '小助手', state: 'idle', botMessage: null })
+    assert.equal(getHealth().bubbleVisible, false)
+    assert.equal(getHealth().bubbleText, '')
+  })
 })

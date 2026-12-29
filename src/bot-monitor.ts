@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import {
   STATE_PRIORITY,
@@ -17,6 +18,21 @@ interface RawBotRow {
   server?: unknown
 }
 
+interface RawBotChatRow {
+  id?: string
+  title?: string
+  home?: boolean
+  closed?: boolean
+  lastActivityAt?: number
+  lastAsked?: string | null
+  lastSaid?: string | null
+  lastTurn?: {
+    state?: string
+    at?: number
+    outcome?: string
+  } | null
+}
+
 interface RawAgentRow {
   orcaSessionId?: string
   kind?: string
@@ -30,7 +46,14 @@ interface RawAgentRow {
   updatedAt?: number
 }
 
+export interface BotRefreshOptions {
+  workspacePermissionIds?: ReadonlySet<string>
+  pinnedBotName?: string
+}
+
 export type CliRunner = (args: string[]) => Promise<string>
+
+const DEFAULT_REPLY_TTL_MS = 20_000
 
 export function resolveOrcaCliPath(platform: NodeJS.Platform = process.platform): string {
   if (platform === 'darwin') {
@@ -48,7 +71,7 @@ function defaultRunCli(args: string[]): Promise<string> {
       args,
       {
         timeout: 4000,
-        maxBuffer: 2 * 1024 * 1024,
+        maxBuffer: 4 * 1024 * 1024,
         encoding: 'utf8'
       },
       (err, stdout) => {
@@ -63,12 +86,27 @@ function defaultRunCli(args: string[]): Promise<string> {
 }
 
 /**
+ * Detects silent agent control tokens (`NO_REPLY`, `HEARTBEAT_OK`) or blank payloads so
+ * they never pop up as speech bubbles or overwrite a Bot's last real message.
+ */
+export function isSilentBotReply(raw: string | null | undefined): boolean {
+  if (!raw || typeof raw !== 'string') return true
+  const plain = raw
+    .trim()
+    .replace(/^[`*_~>\s]+|[`*_~\s]+$/g, '')
+    .trim()
+  if (!plain) return true
+  return /^NO_REPLY(?:\b|$)/i.test(plain) || /^HEARTBEAT_OK(?:\b|$)/i.test(plain)
+}
+
+/**
  * Strips markdown syntax, links, code ticks, and excess whitespace so Bot replies read cleanly
  * inside the compact Live2D speech bubble without raw `[label](item:56)` or `**` noise.
+ * Returns empty string for silent control replies (`NO_REPLY` / `HEARTBEAT_OK`).
  */
 export function cleanBotReplyForBubble(raw: string | null | undefined, maxChars = 110): string {
-  if (!raw || typeof raw !== 'string') return ''
-  let text = raw
+  if (isSilentBotReply(raw)) return ''
+  let text = String(raw)
     // Convert markdown links `[label](url)` -> `label`
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     // Remove fenced code block markers
@@ -85,13 +123,34 @@ export function cleanBotReplyForBubble(raw: string | null | undefined, maxChars 
     .replace(/\s+/g, ' ')
     .trim()
 
+  if (isSilentBotReply(text)) return ''
   if (text.length > maxChars) {
     text = `${text.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`
   }
   return text
 }
 
-function pickBestAgentForBot(botName: string, agents: RawAgentRow[]): RawAgentRow | null {
+function pickHomeChat(chats: RawBotChatRow[]): RawBotChatRow | null {
+  if (!Array.isArray(chats) || chats.length === 0) return null
+  const activeHome = chats.find((c) => c.home === true && !c.closed)
+  if (activeHome) return activeHome
+  const anyHome = chats.find((c) => c.home === true)
+  if (anyHome) return anyHome
+  const titledHome = chats
+    .filter((c) => (c.title || '').trim() === 'Home' && !c.closed)
+    .sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0))
+  return titledHome[0] ?? null
+}
+
+function pickBestAgentForBot(
+  botName: string,
+  agents: RawAgentRow[],
+  preferredSessionId = ''
+): RawAgentRow | null {
+  if (preferredSessionId) {
+    const exact = agents.find((a) => a.orcaSessionId === preferredSessionId)
+    if (exact) return exact
+  }
   const candidates = agents.filter(
     (a) => (a.workspace || '').trim() === botName.trim() || (a.title || '').trim() === botName.trim()
   )
@@ -109,20 +168,67 @@ function pickBestAgentForBot(botName: string, agents: RawAgentRow[]): RawAgentRo
   return candidates[0] ?? null
 }
 
+function mapPolledBotState(
+  rawAgentState: string | undefined,
+  homeTurnState: string | undefined,
+  fallback: PetState
+): PetState {
+  const turn = (homeTurnState || '').toLowerCase()
+  const agent = (rawAgentState || '').toLowerCase()
+
+  if (turn === 'waiting' || turn === 'blocked' || turn === 'permission' || turn === 'needs_user' || turn === 'needs_input') {
+    return 'waiting'
+  }
+  if (agent === 'waiting' || agent === 'blocked' || agent === 'permission') {
+    return 'waiting'
+  }
+  if (turn === 'working' || turn === 'running' || turn === 'thinking' || turn === 'in_progress') {
+    return 'thinking'
+  }
+  if (agent === 'working' || agent === 'running' || agent === 'thinking') {
+    return 'thinking'
+  }
+  // In Orca CLI snapshots, settled Bots stay `done` indefinitely. Map settled turns to `idle`
+  // so the pet stays quiet between turns (live `agent.status.changed` still holds brief `done`).
+  if (turn === 'settled' || agent === 'done' || agent === 'idle') {
+    return 'idle'
+  }
+  if (rawAgentState) {
+    const mapped = StateMapper.fromAgentState(rawAgentState)
+    return mapped === 'done' ? 'idle' : mapped
+  }
+  return fallback === 'done' ? 'idle' : fallback
+}
+
 /**
- * Discovers local Orca Bots via documented `orca bot list --json` and `orca agent list --json`
- * CLI commands (zero extra plugin capabilities required) and tracks each Bot's status,
- * confirmation prompts, and latest cleaned reply message.
+ * Discovers local Orca Bots via documented `orca bot list --json`, `orca agent list --json`,
+ * and (when following a specific Bot) `orca bot chats --bot <name> --json` CLI commands.
+ * Anchors the followed Bot to its authoritative `home: true` chat, filters silent control
+ * tokens, suppresses historical replies on startup/reload, and emits unread reply bubbles once.
  */
 export class BotMonitor {
   private readonly runCli: CliRunner
   private readonly log: (message: string) => void
+  private readonly now: () => number
+  private readonly replyTtlMs: number
   private bots: BotInfo[] = []
   private inflight: Promise<BotInfo[]> | null = null
+  private inflightPinnedBot = ''
+  private initializedBots = new Set<string>()
+  private unreadReplyByBot = new Map<string, { message: BotBubbleMessage; expiresAt: number }>()
 
-  constructor(options: { runCli?: CliRunner; logger?: (message: string) => void } = {}) {
+  constructor(
+    options: {
+      runCli?: CliRunner
+      logger?: (message: string) => void
+      now?: () => number
+      replyTtlMs?: number
+    } = {}
+  ) {
     this.runCli = options.runCli ?? defaultRunCli
     this.log = options.logger ?? (() => {})
+    this.now = options.now ?? Date.now
+    this.replyTtlMs = options.replyTtlMs ?? DEFAULT_REPLY_TTL_MS
   }
 
   getBots(): BotInfo[] {
@@ -151,13 +257,56 @@ export class BotMonitor {
     }
   }
 
-  async refresh(workspacePermissionIds?: ReadonlySet<string>): Promise<BotInfo[]> {
-    if (this.inflight) return this.inflight
+  private normalizeRefreshOptions(
+    options?: BotRefreshOptions | ReadonlySet<string>
+  ): { workspacePermissionIds?: ReadonlySet<string>; pinnedBotName: string } {
+    if (!options) return { pinnedBotName: '' }
+    if (typeof (options as ReadonlySet<string>).has === 'function') {
+      return {
+        workspacePermissionIds: options as ReadonlySet<string>,
+        pinnedBotName: ''
+      }
+    }
+    const opts = options as BotRefreshOptions
+    return {
+      workspacePermissionIds: opts.workspacePermissionIds,
+      pinnedBotName: (opts.pinnedBotName || '').trim()
+    }
+  }
 
+  async refresh(options?: BotRefreshOptions | ReadonlySet<string>): Promise<BotInfo[]> {
+    const { workspacePermissionIds, pinnedBotName } = this.normalizeRefreshOptions(options)
+
+    if (this.inflight) {
+      if (pinnedBotName && pinnedBotName !== this.inflightPinnedBot) {
+        await this.inflight
+        return this.refresh(options)
+      }
+      return this.inflight
+    }
+
+    this.inflightPinnedBot = pinnedBotName
     const task = (async () => {
-      const [botRes, agentRes] = await Promise.all([
+      const currentNow = this.now()
+      // Prune expired unread replies first.
+      for (const [name, entry] of this.unreadReplyByBot.entries()) {
+        if (entry.expiresAt <= currentNow) {
+          this.unreadReplyByBot.delete(name)
+        }
+      }
+
+      const [botRes, agentRes, chatsRes] = await Promise.all([
         this.fetchJson<{ ok?: boolean; result?: { bots?: RawBotRow[] } }>(['bot', 'list', '--json']),
-        this.fetchJson<{ ok?: boolean; result?: { agents?: RawAgentRow[] } }>(['agent', 'list', '--json'])
+        this.fetchJson<{ ok?: boolean; result?: { agents?: RawAgentRow[] } }>(['agent', 'list', '--json']),
+        pinnedBotName
+          ? this.fetchJson<{ ok?: boolean; result?: { chats?: RawBotChatRow[] } }>([
+              'bot',
+              'chats',
+              '--bot',
+              pinnedBotName,
+              '--json'
+            ])
+          : Promise.resolve(null)
       ])
 
       const rawBots = Array.isArray(botRes?.result?.bots) ? botRes!.result!.bots! : null
@@ -165,6 +314,11 @@ export class BotMonitor {
       if (!rawBots) {
         return this.getBots()
       }
+
+      const pinnedHomeChat =
+        pinnedBotName && Array.isArray(chatsRes?.result?.chats)
+          ? pickHomeChat(chatsRes!.result!.chats!)
+          : null
 
       const prevByName = new Map(this.bots.map((b) => [b.name, b]))
       const next: BotInfo[] = []
@@ -175,27 +329,84 @@ export class BotMonitor {
         // Skip remote-only bots on other paired machines without a local workspace.
         if (row.server) continue
 
-        const matched = pickBestAgentForBot(name, rawAgents)
+        const isPinned = Boolean(pinnedBotName && name === pinnedBotName)
+        const homeChat = isPinned ? pinnedHomeChat : null
+        const matched = pickBestAgentForBot(name, rawAgents, homeChat?.id || '')
         const prev = prevByName.get(name)
-        const rawState = matched?.mainAgentState || matched?.state
-        const mappedState: PetState = rawState
-          ? StateMapper.fromAgentState(rawState)
-          : (prev?.state ?? 'idle')
-        const worktreeId = matched?.worktreeId || prev?.workspaceId || ''
-        const needsConfirmation =
-          mappedState === 'waiting' ||
-          Boolean(worktreeId && workspacePermissionIds?.has(worktreeId))
-        const finalState: PetState = needsConfirmation ? 'waiting' : mappedState
 
-        const rawReply = matched?.lastAssistantMessage || ''
-        const cleanedReply = rawReply
-          ? cleanBotReplyForBubble(rawReply, 110)
-          : (prev?.lastReply ?? '')
-        const updatedAt = matched?.updatedAt ?? prev?.updatedAt ?? 0
-        const replyChanged = Boolean(cleanedReply && cleanedReply !== (prev?.lastReply ?? ''))
-        const lastReplyAt = replyChanged
-          ? (updatedAt || Date.now())
-          : (prev?.lastReplyAt ?? (cleanedReply ? updatedAt : 0))
+        const rawState = matched?.mainAgentState || matched?.state
+        const finalMappedState = mapPolledBotState(
+          rawState,
+          homeChat?.lastTurn?.state,
+          prev?.state ?? 'idle'
+        )
+        const worktreeId = matched?.worktreeId || prev?.workspaceId || ''
+        const sessionId = homeChat?.id || matched?.orcaSessionId || prev?.sessionId || ''
+        const needsConfirmation =
+          finalMappedState === 'waiting' ||
+          Boolean(worktreeId && workspacePermissionIds?.has(worktreeId))
+        const finalState: PetState = needsConfirmation ? 'waiting' : finalMappedState
+
+        let rawReply = ''
+        let rawReplyAt = 0
+        if (homeChat && !isSilentBotReply(homeChat.lastSaid)) {
+          rawReply = homeChat.lastSaid || ''
+          rawReplyAt = homeChat.lastTurn?.at || homeChat.lastActivityAt || matched?.updatedAt || 0
+        } else if (!isSilentBotReply(matched?.lastAssistantMessage)) {
+          rawReply = matched?.lastAssistantMessage || ''
+          rawReplyAt = matched?.updatedAt || 0
+        }
+
+        const cleanedCandidate = rawReply ? cleanBotReplyForBubble(rawReply, 110) : ''
+        const prevReply = prev?.lastReply ?? ''
+        const prevReplyAt = prev?.lastReplyAt ?? 0
+
+        let lastReply = prevReply
+        let lastReplyAt = prevReplyAt
+        if (cleanedCandidate) {
+          const isOlderTimestamp =
+            rawReplyAt > 0 && prevReplyAt > 0 && rawReplyAt < prevReplyAt
+          if (!isOlderTimestamp) {
+            const replyChanged =
+              cleanedCandidate !== prevReply || (prevReplyAt > 0 && rawReplyAt > prevReplyAt)
+            lastReply = cleanedCandidate
+            lastReplyAt = replyChanged ? (rawReplyAt || currentNow) : (prevReplyAt || rawReplyAt)
+            if (!this.initializedBots.has(name)) {
+              // Record initial baseline silently so old replies never pop up on start/reload.
+              this.initializedBots.add(name)
+            } else if (replyChanged) {
+              const hash8 = createHash('sha256')
+                .update(cleanedCandidate)
+                .digest('hex')
+                .slice(0, 8)
+              const message: BotBubbleMessage = {
+                id: `reply:${name}:${lastReplyAt}:${hash8}`,
+                kind: 'reply',
+                botName: name,
+                text: cleanedCandidate,
+                fullText: cleanedCandidate,
+                timestamp: lastReplyAt,
+                workspaceId: worktreeId,
+                sessionId,
+                requiresAttention: false
+              }
+              this.unreadReplyByBot.set(name, {
+                message,
+                expiresAt: currentNow + this.replyTtlMs
+              })
+            }
+          }
+        } else if (!this.initializedBots.has(name)) {
+          // Baseline observed with no non-silent reply yet.
+          this.initializedBots.add(name)
+        }
+
+        const updatedAt = Math.max(
+          homeChat?.lastTurn?.at ?? 0,
+          homeChat?.lastActivityAt ?? 0,
+          matched?.updatedAt ?? 0,
+          prev?.updatedAt ?? 0
+        )
 
         const confirmationPrompt = needsConfirmation
           ? `「${name}」正在等待你的确认，点击气泡前往 Orca 处理 →`
@@ -208,11 +419,11 @@ export class BotMonitor {
           specialty: row.specialty || prev?.specialty || '',
           paused: Boolean(row.paused),
           workspaceId: worktreeId,
-          sessionId: matched?.orcaSessionId || prev?.sessionId || '',
+          sessionId,
           state: finalState,
           needsConfirmation,
           confirmationPrompt,
-          lastReply: cleanedReply,
+          lastReply,
           lastReplyAt,
           updatedAt
         })
@@ -232,10 +443,40 @@ export class BotMonitor {
       return this.getBots()
     })().finally(() => {
       this.inflight = null
+      this.inflightPinnedBot = ''
     })
 
     this.inflight = task
     return task
+  }
+
+  getUnreadBubbleMessage(bot: BotInfo): BotBubbleMessage | null {
+    if (bot.needsConfirmation) {
+      return {
+        id: `confirm:${bot.name}:${bot.updatedAt || bot.lastReplyAt || 0}`,
+        kind: 'confirm',
+        botName: bot.name,
+        text:
+          bot.confirmationPrompt ||
+          `「${bot.name}」正在等待你的确认，点击气泡前往 Orca 处理 →`,
+        fullText: bot.confirmationPrompt || bot.lastReply || '',
+        timestamp: bot.updatedAt || this.now(),
+        workspaceId: bot.workspaceId,
+        sessionId: bot.sessionId,
+        requiresAttention: true
+      }
+    }
+    const unread = this.unreadReplyByBot.get(bot.name)
+    if (!unread) return null
+    if (unread.expiresAt <= this.now()) {
+      this.unreadReplyByBot.delete(bot.name)
+      return null
+    }
+    return {
+      ...unread.message,
+      workspaceId: bot.workspaceId || unread.message.workspaceId,
+      sessionId: bot.sessionId || unread.message.sessionId
+    }
   }
 
   static buildBubbleMessage(bot: BotInfo): BotBubbleMessage | null {
@@ -254,10 +495,10 @@ export class BotMonitor {
         requiresAttention: true
       }
     }
-    if (bot.lastReply) {
-      const sig = `${bot.name}:${bot.lastReplyAt}:${bot.lastReply.slice(0, 32)}`
+    if (bot.lastReply && !isSilentBotReply(bot.lastReply)) {
+      const hash8 = createHash('sha256').update(bot.lastReply).digest('hex').slice(0, 8)
       return {
-        id: `reply:${sig}`,
+        id: `reply:${bot.name}:${bot.lastReplyAt}:${hash8}`,
         kind: 'reply',
         botName: bot.name,
         text: bot.lastReply,

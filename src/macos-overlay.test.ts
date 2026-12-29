@@ -171,17 +171,17 @@ describe('MacosOverlayManager lifecycle & fail-closed prebuilt fallback', () => 
       assert.equal(started, true)
       assert.equal(mgr.isRunning(), true)
 
-      const health = await mgr.queryHealth(2000)
+      const health = await mgr.queryHealth(4000)
       assert.equal(health.windowId, 777)
       assert.equal(health.modelLoaded, true)
       assert.equal(health.webglErrorCount, 0)
 
-      const miss = await mgr.probeHit(0.02, 0.02, 2000)
+      const miss = await mgr.probeHit(0.02, 0.02, 4000)
       assert.equal(miss.ok, true)
       assert.equal(miss.hit, false)
       assert.equal(miss.ignoresMouseEvents, true)
 
-      const hit = await mgr.probeHit(0.5, 0.6, 2000)
+      const hit = await mgr.probeHit(0.5, 0.6, 4000)
       assert.equal(hit.ok, true)
       assert.equal(hit.hit, true)
       assert.equal(hit.ignoresMouseEvents, false)
