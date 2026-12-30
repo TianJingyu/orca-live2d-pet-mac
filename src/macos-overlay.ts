@@ -68,6 +68,7 @@ export interface MacosOverlayEventCallbacks {
   onSelectPersona?: (persona: string) => void
   onSelectTarget?: (target: { mode: string; botName?: string; sessionId?: string }) => void
   onOpenTarget?: (target: { workspaceId?: string; sessionId?: string; botName?: string }) => void
+  onReplyDismissed?: (payload: { id?: string; botName?: string }) => void
   onStatusChange?: (status: MacosOverlayStatusSnapshot) => void
   onUnexpectedExit?: (code: number | null, signal: NodeJS.Signals | null) => void
 }
@@ -88,6 +89,8 @@ export interface OverlayHealthResult extends MacosOverlayStatusSnapshot {
   bubbleAutoHidePaused?: boolean
   bubbleHovered?: boolean
   bubbleRect?: { x: number; y: number; w: number; h: number } | null
+  bubbleOpenBtnRect?: { x: number; y: number; w: number; h: number } | null
+  bubbleCloseBtnRect?: { x: number; y: number; w: number; h: number } | null
   idleCuteActive?: boolean
   idleCuteAct?: string
   idleCuteCount?: number
@@ -713,6 +716,13 @@ export class MacosOverlayManager {
         })
         break
 
+      case 'replyDismissed':
+        this.callbacks.onReplyDismissed?.({
+          id: typeof msg.id === 'string' ? msg.id : undefined,
+          botName: typeof msg.botName === 'string' ? msg.botName : undefined
+        })
+        break
+
       case 'log': {
         const level = typeof msg.level === 'string' ? msg.level : 'info'
         const text = typeof msg.message === 'string' ? msg.message : ''
@@ -795,6 +805,40 @@ export class MacosOverlayManager {
                       y: (msg.bubbleRect as Record<string, number>).y,
                       w: (msg.bubbleRect as Record<string, number>).w,
                       h: (msg.bubbleRect as Record<string, number>).h
+                    }
+                  }
+                : {}),
+            ...(msg.bubbleOpenBtnRect === null
+              ? { bubbleOpenBtnRect: null }
+              : msg.bubbleOpenBtnRect &&
+                  typeof msg.bubbleOpenBtnRect === 'object' &&
+                  typeof (msg.bubbleOpenBtnRect as Record<string, unknown>).x === 'number' &&
+                  typeof (msg.bubbleOpenBtnRect as Record<string, unknown>).y === 'number' &&
+                  typeof (msg.bubbleOpenBtnRect as Record<string, unknown>).w === 'number' &&
+                  typeof (msg.bubbleOpenBtnRect as Record<string, unknown>).h === 'number'
+                ? {
+                    bubbleOpenBtnRect: {
+                      x: (msg.bubbleOpenBtnRect as Record<string, number>).x,
+                      y: (msg.bubbleOpenBtnRect as Record<string, number>).y,
+                      w: (msg.bubbleOpenBtnRect as Record<string, number>).w,
+                      h: (msg.bubbleOpenBtnRect as Record<string, number>).h
+                    }
+                  }
+                : {}),
+            ...(msg.bubbleCloseBtnRect === null
+              ? { bubbleCloseBtnRect: null }
+              : msg.bubbleCloseBtnRect &&
+                  typeof msg.bubbleCloseBtnRect === 'object' &&
+                  typeof (msg.bubbleCloseBtnRect as Record<string, unknown>).x === 'number' &&
+                  typeof (msg.bubbleCloseBtnRect as Record<string, unknown>).y === 'number' &&
+                  typeof (msg.bubbleCloseBtnRect as Record<string, unknown>).w === 'number' &&
+                  typeof (msg.bubbleCloseBtnRect as Record<string, unknown>).h === 'number'
+                ? {
+                    bubbleCloseBtnRect: {
+                      x: (msg.bubbleCloseBtnRect as Record<string, number>).x,
+                      y: (msg.bubbleCloseBtnRect as Record<string, number>).y,
+                      w: (msg.bubbleCloseBtnRect as Record<string, number>).w,
+                      h: (msg.bubbleCloseBtnRect as Record<string, number>).h
                     }
                   }
                 : {}),
@@ -902,8 +946,22 @@ export class MacosOverlayManager {
   }
 
   interactBubble(
-    opts: { deltaY?: number; hover?: boolean; close?: boolean; expand?: boolean } = {}
+    opts: {
+      deltaY?: number
+      hover?: boolean
+      close?: boolean
+      expand?: boolean
+      clickAt?: { x: number; y: number }
+    } = {}
   ): boolean {
+    const validClickAt =
+      opts.clickAt &&
+      typeof opts.clickAt.x === 'number' &&
+      Number.isFinite(opts.clickAt.x) &&
+      typeof opts.clickAt.y === 'number' &&
+      Number.isFinite(opts.clickAt.y)
+        ? { x: opts.clickAt.x, y: opts.clickAt.y }
+        : undefined
     return this.sendRaw({
       type: 'bubbleAction',
       ...(typeof opts.deltaY === 'number' && Number.isFinite(opts.deltaY)
@@ -911,7 +969,8 @@ export class MacosOverlayManager {
         : {}),
       ...(typeof opts.hover === 'boolean' ? { hover: opts.hover } : {}),
       ...(typeof opts.close === 'boolean' ? { close: opts.close } : {}),
-      ...(typeof opts.expand === 'boolean' ? { expand: opts.expand } : {})
+      ...(typeof opts.expand === 'boolean' ? { expand: opts.expand } : {}),
+      ...(validClickAt ? { clickAt: validClickAt } : {})
     })
   }
 

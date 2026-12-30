@@ -1264,6 +1264,14 @@ class Live2DPetController {
               this.orca.log(
                 `openTarget activated from overlay: bot=${target.botName ?? ''} ws=${target.workspaceId ?? ''}`
               )
+              if (target.botName && target.sessionId) {
+                void this.botMonitor.focusBotChat(target.botName, target.sessionId)
+              }
+            },
+            onReplyDismissed: (info) => {
+              if (info.botName) {
+                this.botMonitor.dismissUnreadReply(info.botName, info.id)
+              }
             },
             onStatusChange: () => {
               this.postToPanels('pet.state', this.buildSidebarStatePayload())

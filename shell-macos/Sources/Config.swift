@@ -19,6 +19,7 @@ struct ShellConfig {
     var posX: Double? = nil
     var posY: Double? = nil
     var smokeTest: Bool = false
+    var testCssPoint: Bool = false
     var testPathSecurity: (root: String, rel: String)? = nil
 
     static func parse(arguments: [String] = CommandLine.arguments) -> ShellConfig {
@@ -69,6 +70,8 @@ struct ShellConfig {
                 }
             case "--smoke-test":
                 cfg.smokeTest = true
+            case "--test-css-point":
+                cfg.testCssPoint = true
             case "--test-path-security":
                 if i + 2 < arguments.count {
                     cfg.testPathSecurity = (root: arguments[i + 1], rel: arguments[i + 2])

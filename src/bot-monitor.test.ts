@@ -597,4 +597,80 @@ describe('BotMonitor reply cleaning and live state tracking', () => {
     assert.equal(second.length, 1)
     assert.equal(second[0].name, '小助手')
   })
+
+  test('dismissUnreadReply clears unread reply and focusBotChat invokes documented CLI gracefully', async () => {
+    const calls: string[][] = []
+    let failOpen = false
+    let replyText = '旧消息'
+    let clock = 1000
+    const monitor = new BotMonitor({
+      now: () => clock,
+      runCli: async (args) => {
+        calls.push(args)
+        if (args[0] === 'bot' && args[1] === 'chats' && args[2] === 'open') {
+          if (failOpen) throw new Error('open failed')
+          return JSON.stringify({ ok: true })
+        }
+        if (args[0] === 'bot' && args[1] === 'list') {
+          return JSON.stringify({ ok: true, result: { bots: [{ id: 'b1', name: '小助手' }] } })
+        }
+        if (args[0] === 'agent' && args[1] === 'list') {
+          return JSON.stringify({ ok: true, result: { agents: [] } })
+        }
+        if (args[0] === 'bot' && args[1] === 'chats') {
+          return JSON.stringify({
+            ok: true,
+            result: {
+              chats: [
+                {
+                  id: 'chat:home-1',
+                  home: true,
+                  lastSaid: replyText,
+                  lastTurn: { state: 'settled', at: clock }
+                }
+              ]
+            }
+          })
+        }
+        return JSON.stringify({ ok: true, result: { items: [] } })
+      }
+    })
+
+    // First refresh sets baseline silently.
+    await monitor.refresh({ pinnedBotName: '小助手' })
+    clock = 5000
+    replyText = '新回复需要展示'
+    const refreshed = await monitor.refresh({ pinnedBotName: '小助手' })
+    const unread = monitor.getUnreadBubbleMessage(refreshed[0])
+    assert.ok(unread && unread.kind === 'reply')
+
+    // Wrong message id must not dismiss.
+    assert.equal(monitor.dismissUnreadReply('小助手', 'wrong-id'), false)
+    assert.ok(monitor.getUnreadBubbleMessage(refreshed[0]))
+
+    // Matching message id clears unread reply permanently.
+    assert.equal(monitor.dismissUnreadReply('小助手', unread.id), true)
+    assert.equal(monitor.getUnreadBubbleMessage(refreshed[0]), null)
+
+    // focusBotChat calls public `orca bot chats open <id> --bot <name> --focus --json`.
+    const ok = await monitor.focusBotChat('小助手', 'chat:home-1')
+    assert.equal(ok, true)
+    assert.deepEqual(calls[calls.length - 1], [
+      'bot',
+      'chats',
+      'open',
+      'chat:home-1',
+      '--bot',
+      '小助手',
+      '--focus',
+      '--json'
+    ])
+
+    // Empty inputs skip CLI; CLI failure returns false without throwing.
+    const countBefore = calls.length
+    assert.equal(await monitor.focusBotChat('', 'chat:home-1'), false)
+    assert.equal(calls.length, countBefore)
+    failOpen = true
+    assert.equal(await monitor.focusBotChat('小助手', 'chat:home-1'), false)
+  })
 })

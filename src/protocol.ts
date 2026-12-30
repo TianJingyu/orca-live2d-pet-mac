@@ -54,7 +54,13 @@ declare module 'orca' {
       output: { ok: boolean }
     }
     'pet.interactOverlayBubble': {
-      input: { deltaY?: number; hover?: boolean; close?: boolean; expand?: boolean }
+      input: {
+        deltaY?: number
+        hover?: boolean
+        close?: boolean
+        expand?: boolean
+        clickAt?: { x: number; y: number }
+      }
       output: { ok: boolean }
     }
     'pet.getOverlayHealth': {
@@ -75,6 +81,8 @@ declare module 'orca' {
         bubbleAutoHidePaused?: boolean
         bubbleHovered?: boolean
         bubbleRect?: { x: number; y: number; w: number; h: number } | null
+        bubbleOpenBtnRect?: { x: number; y: number; w: number; h: number } | null
+        bubbleCloseBtnRect?: { x: number; y: number; w: number; h: number } | null
         idleCuteActive?: boolean
         idleCuteAct?: string
         idleCuteCount?: number

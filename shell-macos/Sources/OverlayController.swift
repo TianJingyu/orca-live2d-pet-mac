@@ -192,6 +192,10 @@ final class OverlayController: NSObject, NSApplicationDelegate, WKNavigationDele
             let nextPct = Int((self.zoom * 100.0).rounded()) + step * 10
             self.setZoomPct(nextPct, notifyWorker: true)
         }
+        webView.onBubbleClick = { [weak self] x, y in
+            let js = String(format: "window.__macBubbleClickAt && window.__macBubbleClickAt(%.2f, %.2f);", x, y)
+            self?.webView.evaluateJavaScript(js, completionHandler: nil)
+        }
         webView.isPointInInteractiveBubble = { [weak self] pt in
             guard let rect = self?.interactiveBubbleRect else { return false }
             return rect.contains(pt)
@@ -300,6 +304,38 @@ final class OverlayController: NSObject, NSApplicationDelegate, WKNavigationDele
         }
         if let timer = pointerTimer {
             RunLoop.main.add(timer, forMode: .common)
+        }
+    }
+
+    private func isCursorInsideInteractiveBubble() -> Bool {
+        guard let rect = interactiveBubbleRect, isVisible else { return false }
+        let mouse = NSEvent.mouseLocation
+        let frame = panel.frame
+        guard frame.contains(mouse) else { return false }
+        let cssPt = NSPoint(x: mouse.x - frame.minX, y: frame.maxY - mouse.y)
+        return rect.contains(cssPt)
+    }
+
+    private func activateOrcaApp() {
+        let orcaApp = NSRunningApplication.runningApplications(withBundleIdentifier: config.orcaBundleId).first
+        orcaApp?.unhide()
+        if let appURL = orcaApp?.bundleURL
+            ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: config.orcaBundleId)
+        {
+            let openConfig = NSWorkspace.OpenConfiguration()
+            openConfig.activates = true
+            NSWorkspace.shared.openApplication(at: appURL, configuration: openConfig) { [weak self] app, error in
+                if let error {
+                    self?.ipc?.log("openApplication failed for Orca: \(error.localizedDescription)")
+                }
+                if app == nil || error != nil {
+                    DispatchQueue.main.async {
+                        orcaApp?.activate()
+                    }
+                }
+            }
+        } else {
+            orcaApp?.activate()
         }
     }
 
@@ -681,6 +717,41 @@ final class OverlayController: NSObject, NSApplicationDelegate, WKNavigationDele
 
         case "bubbleAction":
             guard pageReady else { break }
+            if let clickDict = msg["clickAt"] as? [String: Any],
+               let cx = (clickDict["x"] as? Double) ?? (clickDict["x"] as? Int).map(Double.init),
+               let cy = (clickDict["y"] as? Double) ?? (clickDict["y"] as? Int).map(Double.init),
+               cx.isFinite, cy.isFinite
+            {
+                let winPt = NSPoint(x: cx, y: panel.frame.height - cy)
+                let nowTs = ProcessInfo.processInfo.systemUptime
+                if let downEv = NSEvent.mouseEvent(
+                    with: .leftMouseDown,
+                    location: winPt,
+                    modifierFlags: [],
+                    timestamp: nowTs,
+                    windowNumber: panel.windowNumber,
+                    context: nil,
+                    eventNumber: 1,
+                    clickCount: 1,
+                    pressure: 1.0
+                ) {
+                    webView.mouseDown(with: downEv)
+                }
+                if let upEv = NSEvent.mouseEvent(
+                    with: .leftMouseUp,
+                    location: winPt,
+                    modifierFlags: [],
+                    timestamp: nowTs + 0.015,
+                    windowNumber: panel.windowNumber,
+                    context: nil,
+                    eventNumber: 1,
+                    clickCount: 1,
+                    pressure: 0.0
+                ) {
+                    webView.mouseUp(with: upEv)
+                }
+                break
+            }
             var payload: [String: Any] = [:]
             if let dy = msg["deltaY"] as? Double { payload["deltaY"] = dy }
             else if let dyi = msg["deltaY"] as? Int { payload["deltaY"] = Double(dyi) }
@@ -763,6 +834,8 @@ final class OverlayController: NSObject, NSApplicationDelegate, WKNavigationDele
                     if let bp = dict["bubbleAutoHidePaused"] as? Bool { payload["bubbleAutoHidePaused"] = bp }
                     if let bh = dict["bubbleHovered"] as? Bool { payload["bubbleHovered"] = bh }
                     if let br = dict["bubbleRect"] { payload["bubbleRect"] = br }
+                    if let obr = dict["bubbleOpenBtnRect"] { payload["bubbleOpenBtnRect"] = obr }
+                    if let cbr = dict["bubbleCloseBtnRect"] { payload["bubbleCloseBtnRect"] = cbr }
                     if let ic = dict["idleCuteActive"] as? Bool { payload["idleCuteActive"] = ic }
                     if let ia = dict["idleCuteAct"] as? String { payload["idleCuteAct"] = ia }
                     if let icn = dict["idleCuteCount"] as? Int { payload["idleCuteCount"] = icn }
@@ -850,9 +923,10 @@ final class OverlayController: NSObject, NSApplicationDelegate, WKNavigationDele
         switch type {
         case "hit":
             let hit = (body["hit"] as? Bool) ?? false
-            lastHitState = hit
+            let keepInteractive = isDragging || isMenuOpen || bubbleHovered || isCursorInsideInteractiveBubble()
+            lastHitState = hit || keepInteractive
             if !isDragging && !isMenuOpen {
-                panel.ignoresMouseEvents = !hit
+                panel.ignoresMouseEvents = !(hit || keepInteractive)
             }
 
         case "modelLoaded":
@@ -891,17 +965,18 @@ final class OverlayController: NSObject, NSApplicationDelegate, WKNavigationDele
             }
 
         case "openTarget":
-            if let orcaApp = NSRunningApplication.runningApplications(withBundleIdentifier: config.orcaBundleId).first {
-                if #available(macOS 14.0, *) {
-                    orcaApp.activate()
-                } else {
-                    orcaApp.activate(options: [.activateIgnoringOtherApps])
-                }
-            }
+            activateOrcaApp()
             ipc?.send([
                 "type": "openTarget",
                 "workspaceId": (body["workspaceId"] as? String) ?? "",
                 "sessionId": (body["sessionId"] as? String) ?? "",
+                "botName": (body["botName"] as? String) ?? "",
+            ])
+
+        case "replyDismissed":
+            ipc?.send([
+                "type": "replyDismissed",
+                "id": (body["id"] as? String) ?? "",
                 "botName": (body["botName"] as? String) ?? "",
             ])
 
@@ -936,14 +1011,27 @@ final class OverlayController: NSObject, NSApplicationDelegate, WKNavigationDele
                 let frame = panel.frame
                 let cssPt = NSPoint(x: mouse.x - frame.minX, y: frame.maxY - mouse.y)
                 if frame.contains(mouse) && rect.contains(cssPt) {
+                    let wasHovered = bubbleHovered
                     bubbleHovered = true
                     panel.ignoresMouseEvents = false
                     lastHitState = true
+                    if !wasHovered && pageReady {
+                        webView.evaluateJavaScript(
+                            "window.__setBubbleHovered && window.__setBubbleHovered(true);",
+                            completionHandler: nil
+                        )
+                    }
                 }
             } else {
                 interactiveBubbleRect = nil
                 if bubbleHovered {
                     bubbleHovered = false
+                    if pageReady {
+                        webView.evaluateJavaScript(
+                            "window.__setBubbleHovered && window.__setBubbleHovered(false);",
+                            completionHandler: nil
+                        )
+                    }
                 }
             }
 

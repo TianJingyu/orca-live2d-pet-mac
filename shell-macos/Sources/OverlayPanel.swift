@@ -36,18 +36,28 @@ final class PetWebView: WKWebView {
     var onRightClick: ((NSEvent) -> Void)?
     var onZoomScroll: ((Int) -> Void)?
     var isPointInInteractiveBubble: ((NSPoint) -> Bool)?
+    var onBubbleClick: ((CGFloat, CGFloat) -> Void)?
     var onBubbleScroll: (() -> Void)?
 
     private var pointerDown = false
     private var isDragging = false
     private var forwardingToBubble = false
+    private var bubbleDownPoint: NSPoint = .zero
     private var dragStartMouse: NSPoint = .zero
     private var dragStartOrigin: NSPoint = .zero
     private var scrollAccum: CGFloat = 0
 
-    private func cssPoint(from event: NSEvent) -> NSPoint {
+    static func convertLocalPointToCss(
+        _ local: NSPoint,
+        boundsHeight: CGFloat,
+        isFlipped: Bool
+    ) -> NSPoint {
+        isFlipped ? local : NSPoint(x: local.x, y: boundsHeight - local.y)
+    }
+
+    func cssPoint(from event: NSEvent) -> NSPoint {
         let local = convert(event.locationInWindow, from: nil)
-        return NSPoint(x: local.x, y: bounds.height - local.y)
+        return Self.convertLocalPointToCss(local, boundsHeight: bounds.height, isFlipped: isFlipped)
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
@@ -72,6 +82,7 @@ final class PetWebView: WKWebView {
         let pt = cssPoint(from: event)
         if isPointInInteractiveBubble?(pt) == true {
             forwardingToBubble = true
+            bubbleDownPoint = pt
             pointerDown = false
             isDragging = false
             super.mouseDown(with: event)
@@ -106,7 +117,12 @@ final class PetWebView: WKWebView {
     override func mouseUp(with event: NSEvent) {
         if forwardingToBubble {
             forwardingToBubble = false
+            let upPt = cssPoint(from: event)
+            let moved = hypot(upPt.x - bubbleDownPoint.x, upPt.y - bubbleDownPoint.y)
             super.mouseUp(with: event)
+            if moved <= 8.0 {
+                onBubbleClick?(upPt.x, upPt.y)
+            }
             return
         }
         guard pointerDown else { return }

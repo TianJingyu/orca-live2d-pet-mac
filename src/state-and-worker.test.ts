@@ -911,6 +911,121 @@ describe('web/overlay-macos.js bot follow mode, scrollable bubble, and idle cute
     assert.equal(getHealth().needsYouCount, 0)
     assert.equal(getHealth().confirmMinimized, false)
     assert.equal(getHealth().bubbleVisible, false)
+
+    // Non-key panel click fallback: __macBubbleClickAt triggers open/close even without DOM click,
+    // and firing DOM click + __macBubbleClickAt together deduplicates to exactly 1 IPC action.
+    const bubbleClickAt = fakeWindow.__macBubbleClickAt as (x: number, y: number) => boolean
+    const getOpenBtn = () => createdButtons.filter((b) => b.className.includes('b-open-btn')).pop()!
+    const getCloseBtn = () => createdButtons.filter((b) => b.className.includes('b-close-btn')).pop()!
+
+    // Push real reply #2, trigger BOTH DOM click AND __macBubbleClickAt on "前往 Orca ↗" -> single openTarget + replyDismissed.
+    onOrcaState({
+      targetMode: 'bot',
+      pinnedBotName: '小助手',
+      state: 'done',
+      botMessage: {
+        id: 'reply:小助手:2:deadbeef',
+        kind: 'reply',
+        botName: '小助手',
+        text: '第二条测试回复',
+        workspaceId: 'ws-1',
+        sessionId: 'chat:1',
+        requiresAttention: false
+      }
+    })
+    const openBeforeDedupe = swiftMessages.filter((m) => m.type === 'openTarget').length
+    const dismissedBeforeDedupe = swiftMessages.filter((m) => m.type === 'replyDismissed').length
+    assert.equal(bubbleClickAt(300, 28), true)
+    getOpenBtn().dispatch('click')
+    assert.equal(swiftMessages.filter((m) => m.type === 'openTarget').length, openBeforeDedupe + 1)
+    assert.equal(
+      swiftMessages.filter((m) => m.type === 'replyDismissed').length,
+      dismissedBeforeDedupe + 1
+    )
+    assert.equal(
+      swiftMessages.filter((m) => m.type === 'replyDismissed' && m.id === 'reply:小助手:2:deadbeef')
+        .length,
+      1
+    )
+    assert.equal(getHealth().bubbleVisible, false)
+
+    // Confirm clearing lastDisplayedBotMsgId must NOT cause dismissed reply #2 to bounce back!
+    onOrcaState({
+      targetMode: 'bot',
+      pinnedBotName: '小助手',
+      state: 'waiting',
+      needsConfirmation: true,
+      needsYouCount: 1,
+      confirmKey: 'confirm:小助手:u2:e1',
+      botMessage: {
+        id: 'confirm:小助手:u2:e1',
+        kind: 'confirm',
+        botName: '小助手',
+        text: '确认一次',
+        requiresAttention: true
+      }
+    })
+    onOrcaState({
+      targetMode: 'bot',
+      pinnedBotName: '小助手',
+      state: 'idle',
+      needsConfirmation: false,
+      needsYouCount: 0,
+      confirmKey: '',
+      botMessage: {
+        id: 'reply:小助手:2:deadbeef',
+        kind: 'reply',
+        botName: '小助手',
+        text: '第二条测试回复',
+        workspaceId: 'ws-1',
+        sessionId: 'chat:1',
+        requiresAttention: false
+      }
+    })
+    assert.equal(getHealth().bubbleVisible, false)
+
+    // Demo reply: clicking × via __macBubbleClickAt closes bubble and clears demoState back to real idle!
+    triggerDemo('reply', '演示长回复内容', '小助手')
+    assert.equal(getHealth().bubbleVisible, true)
+    assert.equal(getHealth().effectiveState, 'done')
+    const demoDismissedBefore = swiftMessages.filter((m) => m.type === 'replyDismissed').length
+    assert.equal(bubbleClickAt(358, 28), true)
+    getCloseBtn().dispatch('click')
+    assert.equal(getHealth().bubbleVisible, false)
+    assert.equal(getHealth().effectiveState, 'idle')
+    assert.equal(swiftMessages.filter((m) => m.type === 'replyDismissed').length, demoDismissedBefore)
+
+    // Clicking inside .bubble-body via __macBubbleClickAt consumes click without opening or closing.
+    triggerDemo('reply', '正文点击隔离测试', '小助手')
+    const openBeforeBody = swiftMessages.filter((m) => m.type === 'openTarget').length
+    assert.equal(bubbleClickAt(120, 140), true)
+    assert.equal(swiftMessages.filter((m) => m.type === 'openTarget').length, openBeforeBody)
+    assert.equal(getHealth().bubbleVisible, true)
+    triggerDemo('clear')
+
+    // Confirm pill re-expands via __macBubbleClickAt + exposes open/close button rects in health.
+    onOrcaState({
+      targetMode: 'bot',
+      pinnedBotName: '小助手',
+      state: 'waiting',
+      needsConfirmation: true,
+      needsYouCount: 1,
+      confirmKey: 'confirm:小助手:u3:e9',
+      botMessage: {
+        id: 'confirm:小助手:u3:e9',
+        kind: 'confirm',
+        botName: '小助手',
+        text: '等待确认',
+        requiresAttention: true
+      }
+    })
+    const healthWithBtns = getHealth() as Record<string, unknown>
+    assert.deepEqual({ ...(healthWithBtns.bubbleOpenBtnRect as object) }, { x: 260, y: 18, w: 80, h: 22 })
+    assert.deepEqual({ ...(healthWithBtns.bubbleCloseBtnRect as object) }, { x: 348, y: 18, w: 20, h: 20 })
+    assert.equal(bubbleClickAt(358, 28), true)
+    assert.equal(getHealth().bubbleKind, 'confirm-pill')
+    assert.equal(bubbleClickAt(200, 215), true)
+    assert.equal(getHealth().bubbleKind, 'confirm')
   })
 })
 

@@ -190,6 +190,73 @@ describe('MacosOverlayManager lifecycle & fail-closed prebuilt fallback', () => 
       assert.equal(mgr.isRunning(), false)
     })
   })
+
+  test('forwards replyDismissed IPC callback and serializes interactBubble clickAt', async () => {
+    await withTempDir(async (dir) => {
+      const mockBin = join(dir, 'mock-overlay-click.sh')
+      const script = [
+        '#!/bin/sh',
+        `exec "${process.execPath}" -e '`,
+        'const rl = require("readline").createInterface({ input: process.stdin });',
+        'const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");',
+        'out({ type: "ready", pid: process.pid, windowId: 778, mode: "desktop-all", visible: true, ignoresMouseEvents: true, zoomPct: 100 });',
+        'rl.on("line", (line) => {',
+        '  const m = JSON.parse(line);',
+        '  if (m.type === "bubbleAction" && m.clickAt && m.clickAt.x === 358 && m.clickAt.y === 28) {',
+        '    out({ type: "replyDismissed", id: "reply:demo:1:abcd", botName: "小助手" });',
+        '  }',
+        '  if (m.type === "healthCheck") {',
+        '    out({ type: "health", requestId: m.requestId, pid: process.pid, windowId: 778, mode: "desktop-all", visible: true, ignoresMouseEvents: false, modelId: "ds-h-v3", modelLoaded: true, webglActive: true, webglErrorCount: 0, bubbleOpenBtnRect: { x: 260, y: 18, w: 80, h: 22 }, bubbleCloseBtnRect: { x: 348, y: 18, w: 22, h: 22 } });',
+        '  }',
+        '  if (m.type === "quit") process.exit(0);',
+        '});',
+        "'"
+      ].join('\n')
+      writeFileSync(mockBin, script, 'utf8')
+      chmodSync(mockBin, 0o755)
+
+      const dismissed: Array<{ id?: string; botName?: string }> = []
+      const bootstrap = new RuntimeBootstrapManager(PLUGIN_ROOT, '0.3.1', () => {})
+      const mgr = new MacosOverlayManager(bootstrap, () => {})
+      mgr.start(
+        {
+          binPath: mockBin,
+          webDir: join(PLUGIN_ROOT, 'web'),
+          modelsDir: bootstrap.resolveModelsDir(),
+          customModelDir: '',
+          mode: 'desktop-all',
+          zoomPct: 100
+        },
+        { onReplyDismissed: (payload) => dismissed.push(payload) }
+      )
+
+      const health = await mgr.queryHealth(4000)
+      assert.deepEqual(health.bubbleOpenBtnRect, { x: 260, y: 18, w: 80, h: 22 })
+      assert.deepEqual(health.bubbleCloseBtnRect, { x: 348, y: 18, w: 22, h: 22 })
+
+      assert.equal(mgr.interactBubble({ clickAt: { x: 358, y: 28 } }), true)
+      await new Promise((r) => setTimeout(r, 80))
+      assert.deepEqual(dismissed, [{ id: 'reply:demo:1:abcd', botName: '小助手' }])
+
+      mgr.stop()
+      assert.equal(mgr.isRunning(), false)
+    })
+  })
+})
+
+describe('Swift PetWebView CSS coordinate parity', () => {
+  test('compiled macOS binary preserves top-left CSS coordinates on flipped WKWebView', () => {
+    const bootstrap = new RuntimeBootstrapManager(PLUGIN_ROOT, '0.3.1', () => {})
+    const binPath = bootstrap.macosShellBinaryPath()
+    if (process.platform !== 'darwin' || !existsSync(binPath)) {
+      return
+    }
+    const raw = execFileSync(binPath, ['--test-css-point'], { encoding: 'utf8' }).trim()
+    const parsed = JSON.parse(raw) as { isFlipped: boolean; x: number; y: number }
+    assert.equal(parsed.isFlipped, true)
+    assert.ok(Math.abs(parsed.x - 450) < 0.5, `expected x≈450, got ${parsed.x}`)
+    assert.ok(Math.abs(parsed.y - 28) < 0.5, `expected y≈28, got ${parsed.y}`)
+  })
 })
 
 describe('Swift PathSecurity containment parity', () => {

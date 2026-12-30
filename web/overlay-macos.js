@@ -152,6 +152,9 @@
       this.confirmMinimized = false;
       this.activeBotMsg = null;
       this.lastDisplayedBotMsgId = "";
+      this.dismissedReplyIds = new Set();
+      this.lastBubbleActionAt = 0;
+      this.lastBubbleActionKey = "";
       this.bubbleInteractive = false;
       this.bubbleKind = "";
 
@@ -191,6 +194,26 @@
 
     isBotFollowMode() {
       return this.targetMode === "bot" && !this.demoState;
+    }
+
+    recordDismissedReply(id) {
+      if (!id) return;
+      this.dismissedReplyIds.add(id);
+      if (this.dismissedReplyIds.size > 64) {
+        const oldest = this.dismissedReplyIds.values().next().value;
+        if (oldest !== undefined) this.dismissedReplyIds.delete(oldest);
+      }
+    }
+
+    shouldDedupeBubbleAction(kind, msgId) {
+      const key = `${kind}:${msgId || ""}`;
+      const now = Date.now();
+      if (key === this.lastBubbleActionKey && now - this.lastBubbleActionAt < 250) {
+        return true;
+      }
+      this.lastBubbleActionKey = key;
+      this.lastBubbleActionAt = now;
+      return false;
     }
 
     syncZoomCssVar(pct) {
@@ -359,6 +382,11 @@
           this.syncBubbleBounds();
         }
       }, 30);
+      setTimeout(() => {
+        if (this.bubbleKind === "confirm-pill") {
+          this.syncBubbleBounds();
+        }
+      }, 220);
     }
 
     minimizeConfirmBubble() {
@@ -368,6 +396,9 @@
       if (!this.activeConfirmMsg) {
         this.hideBubble();
         return;
+      }
+      if (this.lastBubbleActionKey.startsWith("expand:")) {
+        this.lastBubbleActionKey = "";
       }
       this.dismissedConfirmKey = this.activeConfirmMsg.id;
       this.confirmMinimized = true;
@@ -381,8 +412,12 @@
 
     expandConfirmBubble() {
       if (!this.activeConfirmMsg) return false;
+      if (this.shouldDedupeBubbleAction("expand", this.activeConfirmMsg.id || "")) {
+        return true;
+      }
       this.confirmMinimized = false;
       this.showConversationBubble(this.activeConfirmMsg, 0);
+      this.lastBubbleActionKey = `expand:${this.activeConfirmMsg.id || ""}`;
       return true;
     }
 
@@ -477,9 +512,42 @@
       }
     }
 
+    handleCloseBubbleAction() {
+      const msg = this.activeBotMsg;
+      if (!msg) {
+        this.hideBubble();
+        return;
+      }
+      if (this.shouldDedupeBubbleAction("close", msg.id)) return;
+      if (msg.kind === "confirm") {
+        this.minimizeConfirmBubble();
+        return;
+      }
+      const msgId = String(msg.id || "");
+      this.recordDismissedReply(msgId);
+      this.lastDisplayedBotMsgId = msgId;
+      if (msgId && !msgId.startsWith("demo-")) {
+        postToSwift({
+          type: "replyDismissed",
+          id: msgId,
+          botName: msg.botName || "",
+        });
+      }
+      this.hideBubble();
+      if (msgId.startsWith("demo-reply-") && this.demoState === "done") {
+        this.demoState = null;
+        const next = this.realState || "idle";
+        this.lastAppliedState = next;
+        if (this.stage.isReady) this.enterStateBehavior(next);
+        this.idleCute?.syncEligibility();
+        this.dafeiyuWorking?.tick();
+      }
+    }
+
     triggerOpenTargetFromBubble() {
       const msg = this.activeBotMsg;
       if (!msg) return;
+      if (this.shouldDedupeBubbleAction("open", msg.id)) return;
       postToSwift({
         type: "openTarget",
         workspaceId: msg.workspaceId || "",
@@ -487,8 +555,49 @@
         botName: msg.botName || "",
       });
       if (msg.kind === "reply") {
+        const msgId = String(msg.id || "");
+        this.recordDismissedReply(msgId);
+        this.lastDisplayedBotMsgId = msgId;
+        if (msgId && !msgId.startsWith("demo-")) {
+          postToSwift({
+            type: "replyDismissed",
+            id: msgId,
+            botName: msg.botName || "",
+          });
+        }
         this.hideBubble();
+        if (msgId.startsWith("demo-reply-") && this.demoState === "done") {
+          this.demoState = null;
+          const next = this.realState || "idle";
+          this.lastAppliedState = next;
+          if (this.stage.isReady) this.enterStateBehavior(next);
+          this.idleCute?.syncEligibility();
+          this.dafeiyuWorking?.tick();
+        }
       }
+    }
+
+    handleBubbleClickAt(x, y) {
+      if (!this.bubbleInteractive || !this.bubbleEl.classList.contains("visible")) {
+        return false;
+      }
+      if (!this.pointInRect(this.bubbleEl, x, y, 2)) {
+        return false;
+      }
+      if (this.bubbleKind === "confirm-pill") {
+        this.expandConfirmBubble();
+        return true;
+      }
+      if (this.bubbleCloseBtnEl && this.pointInRect(this.bubbleCloseBtnEl, x, y, 2)) {
+        this.handleCloseBubbleAction();
+        return true;
+      }
+      if (this.bubbleOpenBtnEl && this.pointInRect(this.bubbleOpenBtnEl, x, y, 2)) {
+        this.triggerOpenTargetFromBubble();
+        return true;
+      }
+      // Clicking .bubble-body or header title intentionally does nothing.
+      return true;
     }
 
     showConversationBubble(msg, durationMs = REPLY_DEFAULT_TTL_MS) {
@@ -545,11 +654,7 @@
       closeBtn.textContent = "×";
       closeBtn.addEventListener?.("click", (e) => {
         e?.stopPropagation?.();
-        if (msg.kind === "confirm") {
-          this.minimizeConfirmBubble();
-        } else {
-          this.hideBubble();
-        }
+        this.handleCloseBubbleAction();
       });
       actions.appendChild(closeBtn);
 
@@ -600,6 +705,12 @@
         this.updateBubbleOverflowState();
         this.syncBubbleBounds();
       }, 30);
+      setTimeout(() => {
+        if (this.bubbleInteractive) {
+          this.updateBubbleOverflowState();
+          this.syncBubbleBounds();
+        }
+      }, 220);
 
       const ttl = msg.kind === "confirm" ? 0 : durationMs;
       if (ttl > 0) {
@@ -634,15 +745,15 @@
       return this.fallbackCardEl.classList.contains("visible");
     }
 
-    pointInRect(el, vx, vy) {
+    pointInRect(el, vx, vy, pad = 0) {
       const rect = el.getBoundingClientRect();
       return (
         rect.width > 0 &&
         rect.height > 0 &&
-        vx >= rect.left &&
-        vx <= rect.right &&
-        vy >= rect.top &&
-        vy <= rect.bottom
+        vx >= rect.left - pad &&
+        vx <= rect.right + pad &&
+        vy >= rect.top - pad &&
+        vy <= rect.bottom + pad
       );
     }
 
@@ -1133,7 +1244,11 @@
             this.showBotStatusPill(this.effectiveState());
           }
         }
-        if (incomingBotMsg && incomingBotMsg.id !== this.lastDisplayedBotMsgId) {
+        if (
+          incomingBotMsg &&
+          incomingBotMsg.id !== this.lastDisplayedBotMsgId &&
+          !this.dismissedReplyIds.has(incomingBotMsg.id)
+        ) {
           this.lastDisplayedBotMsgId = incomingBotMsg.id;
           this.showConversationBubble(incomingBotMsg, REPLY_DEFAULT_TTL_MS);
         }
@@ -1221,10 +1336,8 @@
           return;
         }
         if (action.close === true) {
-          if (this.activeBotMsg?.kind === "confirm" && this.bubbleKind !== "confirm-pill") {
-            this.minimizeConfirmBubble();
-          } else if (this.bubbleKind !== "confirm-pill") {
-            this.hideBubble();
+          if (this.bubbleKind !== "confirm-pill") {
+            this.handleCloseBubbleAction();
           }
           return;
         }
@@ -1294,24 +1407,9 @@
         }
         this.syncBubbleBounds();
       };
+      window.__macBubbleClickAt = (x, y) => this.handleBubbleClickAt(x, y);
       window.__macTapAt = (x, y) => {
-        if (
-          this.bubbleInteractive &&
-          this.bubbleEl.classList.contains("visible") &&
-          this.pointInRect(this.bubbleEl, x, y)
-        ) {
-          if (this.bubbleKind === "confirm-pill") {
-            this.expandConfirmBubble();
-          } else if (this.bubbleCloseBtnEl && this.pointInRect(this.bubbleCloseBtnEl, x, y)) {
-            if (this.activeBotMsg?.kind === "confirm") {
-              this.minimizeConfirmBubble();
-            } else {
-              this.hideBubble();
-            }
-          } else if (this.bubbleOpenBtnEl && this.pointInRect(this.bubbleOpenBtnEl, x, y)) {
-            this.triggerOpenTargetFromBubble();
-          }
-          // Clicking .bubble-body or header title intentionally does nothing.
+        if (this.handleBubbleClickAt(x, y)) {
           return;
         }
         if (!this.stage.isReady) return;
@@ -1467,16 +1565,23 @@
         const ch = visible && body ? Number(body.clientHeight) || 0 : 0;
         const st = visible && body ? Number(body.scrollTop) || 0 : 0;
         let bubbleRect = null;
+        let bubbleOpenBtnRect = null;
+        let bubbleCloseBtnRect = null;
+        const roundRect = (el) => {
+          if (!el || typeof el.getBoundingClientRect !== "function") return null;
+          const r = el.getBoundingClientRect();
+          if (!(r.width > 0 && r.height > 0)) return null;
+          return {
+            x: Math.round(r.left),
+            y: Math.round(r.top),
+            w: Math.round(r.width),
+            h: Math.round(r.height),
+          };
+        };
         if (visible && this.bubbleInteractive) {
-          const r = this.bubbleEl.getBoundingClientRect();
-          if (r.width > 0 && r.height > 0) {
-            bubbleRect = {
-              x: Math.round(r.left),
-              y: Math.round(r.top),
-              w: Math.round(r.width),
-              h: Math.round(r.height),
-            };
-          }
+          bubbleRect = roundRect(this.bubbleEl);
+          bubbleOpenBtnRect = roundRect(this.bubbleOpenBtnEl);
+          bubbleCloseBtnRect = roundRect(this.bubbleCloseBtnEl);
         }
         const cuteStatus = this.idleCute?.getStatus?.() || {
           active: false,
@@ -1514,6 +1619,8 @@
           bubbleAutoHidePaused: this.bubbleAutoHidePaused,
           bubbleHovered: this.bubbleHovered,
           bubbleRect,
+          bubbleOpenBtnRect,
+          bubbleCloseBtnRect,
           idleCuteActive: Boolean(cuteStatus.active),
           idleCuteAct: cuteStatus.act || "",
           idleCuteCount: cuteStatus.count || 0,
@@ -1533,6 +1640,9 @@
       });
       this.bubbleEl.addEventListener?.("mouseleave", () => {
         window.__setBubbleHovered?.(false);
+      });
+      this.bubbleEl.addEventListener?.("transitionend", () => {
+        if (this.bubbleInteractive) this.syncBubbleBounds();
       });
       this.bubbleEl.addEventListener?.("click", (e) => {
         if (this.bubbleKind === "confirm-pill") {

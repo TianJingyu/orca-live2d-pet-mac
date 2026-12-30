@@ -795,6 +795,29 @@ export class BotMonitor {
     return task
   }
 
+  dismissUnreadReply(botName: string, messageId?: string): boolean {
+    const key = botName.trim()
+    if (!key) return false
+    const entry = this.unreadReplyByBot.get(key)
+    if (!entry) return false
+    if (messageId && entry.message.id !== messageId) return false
+    this.unreadReplyByBot.delete(key)
+    return true
+  }
+
+  async focusBotChat(botName: string, sessionId: string): Promise<boolean> {
+    const bot = botName.trim()
+    const sid = sessionId.trim()
+    if (!bot || !sid) return false
+    try {
+      await this.runCli(['bot', 'chats', 'open', sid, '--bot', bot, '--focus', '--json'])
+      return true
+    } catch (err) {
+      this.log(`bot-monitor focusBotChat failed (bot=${bot}): ${String(err)}`)
+      return false
+    }
+  }
+
   getUnreadBubbleMessage(bot: BotInfo): BotBubbleMessage | null {
     if (bot.needsConfirmation) {
       const meta = this.needsYouMetaByBot.get(bot.name)
