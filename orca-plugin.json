@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "live2d-pet",
   "name": "Live2D Pet",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "macOS (Apple Silicon / Intel) native transparent floating desktop & Orca right-sidebar Live2D companion with 3-mode switching (All Spaces / Follow Orca / Right Sidebar). Fork of HorizonZoot/orca-live2d-pet, adapted from ccgui-plugin-live2d-pets: pure Swift AppKit+WKWebView shell with smart pixel click-through, native NSMenu, zero localhost port, zero new permissions, 4-zone touch reactions, 6 personas, ds-h-v3 singing loop + synced lyrics, offline models cached via trusted worker. macOS 原生透明桌面悬浮窗 + Orca 右侧栏三模式 Live2D 看板娘插件（全桌面常驻 / 仅跟随 Orca / 侧栏一键切换）：纯 Swift 原生壳、像素级鼠标穿透、原生右键菜单、零本地端口、零新增权限，实时镜像工作区/会话状态。",
   "icon": "assets/icon.png",
   "cover": {

@@ -35,7 +35,7 @@
 <a id="简体中文"></a>
 ## 简体中文
 
-### 一、v0.3.0–v0.3.1 核心能力：三模式一键切换 + Bot 跟随与气泡互动
+### 一、v0.3.0–v0.3.2 核心能力：三模式一键切换 + Bot 跟随与气泡互动
 
 | 显示模式 | `displayMode` | 适用场景与行为 | GPU / 进程策略 |
 | --- | --- | --- | --- |
@@ -44,6 +44,12 @@
 | **Orca 右侧栏面板** | `sidebar`（默认） | 无需任何原生外壳，直接在 Orca 原生右侧栏零外网沙箱内高清渲染（兼容 Apple Silicon / Intel / Windows / Linux） | 彻底退出悬浮壳进程（**0 孤儿进程**），恢复侧栏渲染 |
 
 > 任意入口均可一键切换模式与重置位置：**Orca 底部状态栏**、**侧栏控制卡/抽屉**、**命令面板**、**桌面原生右键 `NSMenu`**。
+
+#### v0.3.2 补丁修复
+- **修复 macOS `WKWebView` 气泡 Y 坐标二次翻转**：`PetWebView.cssPoint(from:)` 适配 `isFlipped == true`，修正气泡顶栏按钮点按失效、滚轮误判与四分区点触上下颠倒。
+- **无焦点悬浮面板首次点击防吞**：在保留 `.bubble-body` 选词与原生滚动的同时，新增 `onBubbleClick` → `__macBubbleClickAt` 兜底与 250ms 幂等去重，确保「前往 Orca ↗」与「×」首次点击必达且不双触发（`×` 按钮略增至 `22×22`）。
+- **修复 macOS 14+ 跨应用「前往 Orca ↗」激活**：改用 `unhide()` + `NSWorkspace.shared.openApplication(at:configuration:)` 置顶 Orca，携带会话 ID 时额外联动公开 CLI `orca bot chats open --focus`（零新增权限）。
+- **修复异步 `hit` 竞态与关闭气泡回弹**：光标在气泡内时禁止过期 `hit: false` 恢复穿透，补充 `220ms` / `transitionend` 时机同步 `bubbleBounds`，并新增 `dismissedReplyIds` + `replyDismissed` 防止关闭回复气泡后在后续轮询回弹。
 
 #### v0.3.1 新增特性一览
 - **MIT 手绘四帧透明 `ds-h-v3` 干饭敲电脑 `working` 动画**：通过公开只读 CLI `orca bot work list --bot <name> --json` 识别所跟随 Bot 名下的活跃子 worker，独立进入 `working`（`工作中`）状态（状态胶囊 `小助手 · 工作中…`）；在 `<canvas id="work-stage">` 上播放 `5.4s` 循环（`eat-1` 举高冒尖白米饭山 / `eat-2` 抱鲸鱼碗干饭+嘴角 3 粒白米饭 ↔ `code-1`/`code-2` 每 `155ms` 高速交替敲键盘+嘴角保留 2 粒饭粒），与站立 Live2D `#stage` 平滑交叉淡入淡出彻底消除双身/四手，保持透明像素级鼠标穿透。素材致谢 MIT 开源 [`keleus/deepseek-pet`](https://github.com/keleus/deepseek-pet)，并支持零改代码直接替换 `web/assets/dafeiyu-work/` 下 4 个 `.webp` 文件。
@@ -68,7 +74,7 @@
 ```sh
 orca plugin install TianJingyu/orca-live2d-pet-mac
 ```
-Orca 会展示插件请求的最小权限清单与审批指纹（`trusted-worker` + `agent:read`、`workspace:read`、`settings:own`、`storage:own`，**v0.3.0 / v0.3.1 零新增权限**），确认无误后加上 `--approve <fingerprint>` 启用即可。
+Orca 会展示插件请求的最小权限清单与审批指纹（`trusted-worker` + `agent:read`、`workspace:read`、`settings:own`、`storage:own`，**v0.3.0–v0.3.2 零新增权限**），确认无误后加上 `--approve <fingerprint>` 启用即可。
 
 #### 方式 B：本地开发加载
 ```sh
@@ -152,6 +158,12 @@ This repository ([`TianJingyu/orca-live2d-pet-mac`](https://github.com/TianJingy
 | **Desktop All Spaces** | `desktop-all` | Floating transparent `NSPanel` across all macOS Apps & full-screen Spaces (no Dock icon, no Cmd+Tab) | Sidebar pauses its WebGL & shows a control card |
 | **Follow Orca Only** | `desktop-orca` | Shows when Orca is frontmost; hides & pauses WebGL (~0% GPU) when unfocused; **auto-reveals on confirmation prompts** | Sidebar pauses its WebGL; shell pauses WebGL when hidden |
 | **Orca Right Sidebar** | `sidebar` (default) | Zero-binary native Orca right-sidebar HTML panel (Apple Silicon, Intel, Windows, Linux) | macOS shell exits cleanly (**0 orphan processes**) |
+
+### v0.3.2 Patch Fixes
+- **Fixed macOS `WKWebView` Y-Coordinate Double-Flip**: Updated `PetWebView.cssPoint(from:)` to respect `isFlipped == true`, restoring top-header bubble button clicks, wheel hit-testing, and accurate 4-zone tap mapping.
+- **Non-Activating Panel First-Click Reliability**: Added an `onBubbleClick` → `__macBubbleClickAt` fallback with 250ms idempotent deduplication while preserving native `.bubble-body` selection and scrolling, and enlarged the `×` button slightly to `22×22`.
+- **Fixed macOS 14+ Cross-App `Open Orca ↗` Activation**: Switched from cooperative `activate()` to `unhide()` + `NSWorkspace.shared.openApplication(at:configuration:)` and optionally invokes `orca bot chats open --focus` when a bot session ID is present (zero new permissions).
+- **Fixed Async `hit` Race & Reply Bounce-Back**: Guarded bubble bounds against stale `hit: false` mouse-through updates, synced `bubbleBounds` at `220ms` and `transitionend`, and added `dismissedReplyIds` + `replyDismissed` IPC so closed replies stay dismissed across polls.
 
 ### v0.3.1 Highlights
 - **MIT Hand-Drawn 4-Frame `ds-h-v3` Working Sprites**: Detects active sub-workers via the documented read-only CLI `orca bot work list --bot <name> --json` to enter a distinct `working` state (`小助手 · 工作中…`). Cross-fades the standing Live2D canvas to `<canvas id="work-stage">` playing a 5.4s loop (`eat-1` lifted towering rice mountain / `eat-2` eating with rice grains at the mouth corner ↔ `code-1`/`code-2` alternating keyboard strokes every 155ms) with pixel-accurate click-through. Art adapted from MIT-licensed [`keleus/deepseek-pet`](https://github.com/keleus/deepseek-pet) and drop-in replaceable via the 4 `.webp` files in `web/assets/dafeiyu-work/`.
